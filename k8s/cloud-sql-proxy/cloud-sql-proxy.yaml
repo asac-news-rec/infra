@@ -1,4 +1,5 @@
 # Cloud SQL Auth Proxy. airflow 네임스페이스 안에서 cloud-sql-proxy:5432로 접속하면 news-rec-pg로 연결된다.
+# 다른 네임스페이스에서는 맨 아래 NetworkPolicy가 막는다(PR #53 리뷰). 프록시를 지나면 남는 방어는 DB 비밀번호뿐이기 때문이다.
 # GCP 서비스 계정(cloudsql-proxy)은 Workload Identity로 연결한다(terraform/envs/dev/cloudsql-proxy.tf).
 apiVersion: v1
 kind: ServiceAccount
@@ -71,3 +72,28 @@ spec:
   ports:
     - port: 5432
       targetPort: 5432
+---
+# 프록시에 들어올 수 있는 곳을 airflow 네임스페이스로 제한한다.
+# 프록시는 자기 GCP 계정(cloudsql-proxy)으로 Cloud SQL에 인증하므로, 막지 않으면 클러스터 안 어느 파드든
+# cloudsql.client 권한 없이 DB 비밀번호만으로 Cloud SQL에 닿는다.
+# 지금 이 프록시를 쓰는 곳: Airflow 작업(행동 로그 내보내기, 기사 임베딩 등). Cloud Run(news-feed, logging-server)은 내장 연결을 써서 이 프록시와 무관하다.
+# 상태 검사(tcpSocket)는 노드에서 오므로 이 정책에 막히지 않는다(MLflow NetworkPolicy 11/18 시험과 같은 방식).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cloud-sql-proxy-allow-ingress
+  namespace: airflow
+spec:
+  podSelector:
+    matchLabels:
+      app: cloud-sql-proxy
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: airflow
+      ports:
+        - protocol: TCP
+          port: 5432

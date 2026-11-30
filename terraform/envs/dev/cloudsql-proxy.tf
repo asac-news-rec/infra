@@ -8,6 +8,8 @@ resource "google_service_account" "cloudsql_proxy" {
   display_name = "Cloud SQL Auth Proxy"
 }
 
+# 범위: 프로젝트 수준이라 이 프로젝트의 모든 Cloud SQL 인스턴스에 접속 자격이 생긴다. 지금 인스턴스는 news-rec-pg 하나뿐이다.
+# 인스턴스를 하나라도 추가하면 이 바인딩을 다시 검토한다(인스턴스 한정 IAM Condition으로 바꾸기). Cloud SQL은 인스턴스 단위 IAM이 없다.
 resource "google_project_iam_member" "cloudsql_proxy_client" {
   project = var.project_id
   role    = "roles/cloudsql.client"
