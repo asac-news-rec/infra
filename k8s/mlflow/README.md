@@ -32,6 +32,6 @@ kubectl -n mlflow cp "$POD":/mlflow/data/mlflow.db ./mlflow.db
 이미지 태그 `3.18.0`은 덮어쓸 수 있으므로 같은 태그로 재빌드하지 않고 태그를 올립니다.
 
 ## 알려진 한계 (후속 작업)
-- MLflow에는 로그인이 없어 클러스터 안 파드가 접근할 수 있습니다. NetworkPolicy로 허용 구역만 열 예정입니다.
-- 서비스 계정 권한이 `model-artifacts` 버킷 전체의 `objectAdmin`입니다. `objectUser`로 줄일 예정입니다.
-- 기록 저장소는 SQLite입니다. Cloud SQL로 옮길 예정입니다.
+- MLflow에는 로그인이 없습니다. NetworkPolicy(`mlflow-allow-ingress`)로 `airflow`·`inference` 네임스페이스에서 오는 5000번만 허용합니다. 정책은 포트 단위라 허용된 네임스페이스는 쓰기 API까지 닿습니다.
+- 서버 계정 권한은 `objectUser`(읽기·쓰기·삭제)이고 범위는 `model-artifacts` 버킷 전체입니다. `mlflow/` 밖 파일과 옛 버전도 지울 수 있습니다. 경로로 좁히는 것은 후속입니다.
+- 기록 저장소는 SQLite입니다. Cloud SQL로 옮기는 것은 후속입니다.
