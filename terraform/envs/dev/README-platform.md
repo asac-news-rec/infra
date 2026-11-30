@@ -57,6 +57,12 @@ kubectl get namespaces
 - `--internal-ip`는 비공개 관리 주소(내부 주소)로 접속하라는 뜻입니다.
 - 노드가 0개이면 `kubectl get nodes`는 비어 있는 것이 정상입니다. 접속이 되는지는 `kubectl get namespaces`로 확인합니다.
 
+## Airflow 서비스 계정 (이슈 #37)
+`airflow-sa.tf`가 만듭니다. Airflow 작업이 키 파일 없이 GCS에 접근하는 신분입니다.
+- GCP 서비스 계정 `airflow`를 Workload Identity로 쿠버네티스 서비스 계정 `airflow-scheduler`, `airflow-triggerer`, `airflow-task`(`airflow` 네임스페이스. `airflow-task`는 KubernetesPodOperator 작업 파드 전용이고 차트가 만들지 않아 `kubectl`로 따로 만듭니다)와 연결합니다. 파드가 이 계정을 쓰려면 Helm 값에서 각 서비스 계정에 `iam.gke.io/gcp-service-account: airflow@<프로젝트-ID>.iam.gserviceaccount.com` 주석을 붙여야 합니다(이 PR에는 포함되지 않음).
+- 권한은 `<프로젝트-ID>-raw-logs` 버킷의 `served/`, `actions/`, `manifests/` 경로에 한해 `storage.objects.create`, `get`, `delete`만 줍니다(목록 조회 없음). 덮어쓰기에는 create와 delete가 함께 필요한데 둘 다 있으므로 허용된 경로에서는 덮어쓸 수 있습니다. 원본 덮어쓰기를 막으려면 DAG 업로드에 `if_generation_match=0` 조건을 거세요(이미 있으면 412 오류). 사용자 지정 역할과 조건부 권한으로 구현했습니다.
+- 태스크 환경 값: `GOOGLE_CLOUD_PROJECT=<프로젝트-ID>`, `GCS_BUCKET=<프로젝트-ID>-raw-logs`, `GCS_PREFIX`는 쓰지 않습니다.
+
 ## DB 사용자 만들기 (비밀번호는 코드에 쓰지 않음)
 ```bash
 gcloud sql users create newsapp --instance=news-rec-pg --prompt-for-password
@@ -88,3 +94,19 @@ gcloud sql users create newsapp --instance=news-rec-pg --prompt-for-password
 | `kubectl`이 시간 초과 | 내 컴퓨터가 아니라 **배스천 안에서** 실행하는지, `--internal-ip` 옵션을 붙였는지 확인 |
 | 파드가 `ImagePullBackOff` | 이미지가 `dockerhub-mirror`(또는 `news-rec`) 주소인지 확인. Docker Hub가 아닌 레지스트리의 이미지는 받지 못할 수 있음 |
 | 이미 같은 이름의 Cloud SQL이 있다 | 삭제된 인스턴스 이름은 일정 기간 다시 쓸 수 없습니다. `name_prefix`를 바꾸거나 기다립니다 |
+
+## Feast registry와 BigQuery 권한 (이슈 #57)
+`feast-registry.tf`와 `storage.tf`의 수명 규칙이 만듭니다.
+- **registry 위치**: `<프로젝트-ID>-model-artifacts` 버킷의 `feast/registry.pb`입니다.
+- **권한(모두 `feast/` 경로의 객체에 한정, 조건부 권한)**:
+  - 로컬 `feast apply`를 실행하는 사람(변수 `feast_registry_users`): 읽기·쓰기(`roles/storage.objectUser`)
+  - Airflow materialize 작업(서비스 계정 `airflow`): 읽기·쓰기(`roles/storage.objectUser`). 파드가 이 권한을 쓰려면 `airflow-task` 연결(PR #45)이 먼저 필요합니다.
+  - 추론 서버(새 서비스 계정 `inference-server`): 읽기만(`roles/storage.objectViewer`). Workload Identity 연결은 추론 서버를 올릴 때 추가합니다.
+  - 조건이 객체 이름에 걸려 있어서, 경로를 알고 있는 객체의 읽기·쓰기만 됩니다. 목록 조회(`ls`)는 이 조건과 맞지 않아 막힐 수 있습니다(미확인).
+- **버킷 메타데이터 조회**: Feast 0.68.0 GCS registry는 읽기·쓰기 전에 `get_bucket`을 불러 `storage.buckets.get`이 필요합니다. 객체 경로 조건(`feast/`)에는 걸리지 않으므로 이 권한 하나만 담은 커스텀 역할(`news_rec_bucket_metadata_reader`)을 위 세 주체에 조건 없이 줍니다. 버킷 설정만 보이고 객체 목록·내용은 보이지 않습니다(PR #64 리뷰, 11/23).
+- **수명 규칙**: 이 버킷은 versioning이 켜져 있습니다(버킷 단위 설정). **`feast/` 경로에서** 덮어써서 밀려난 옛 버전만 **30일 뒤 자동 삭제**됩니다(registry를 이전 세대로 되돌리는 용도, `matches_prefix`). 프로젝트 종료(12/23)까지의 기간을 덮는 값입니다. MLflow 모델 파일(`mlflow/`) 등 다른 경로의 옛 버전은 지우지 않습니다. 처음(11/20)에는 버킷 전체에 걸었다가 PR #64 리뷰로 11/23에 좁혔습니다(그 사이 30일이 지나지 않아 지워진 것은 없음).
+- **BigQuery**: 서비스 계정 `airflow`에 데이터셋 `dev_yoonmo`의 읽기·쓰기(`roles/bigquery.dataEditor`)와 프로젝트의 쿼리 실행 권한(`roles/bigquery.jobUser`)을 줍니다.
+- **변수 파일에 추가할 것**(`terraform.tfvars`, 커밋하지 않음): `feast_registry_users = ["<구글-계정>"]`
+- **적용**: state에 병합 전 PR의 리소스가 있어서 전체 plan은 사용하지 않고 `-target`으로 이 PR의 리소스만 plan·apply합니다.
+- **롤백**: 이 PR을 되돌린 뒤 같은 `-target`으로 apply하면 권한이 사라집니다. 수명 규칙을 지우면 이후로는 옛 버전이 쌓입니다. 이미 삭제된 옛 버전은 복구되지 않습니다.
+- **비용**: 서비스 계정과 IAM은 무료이고, 옛 버전은 KB 단위 파일이라 저장 비용은 사실상 없습니다.
