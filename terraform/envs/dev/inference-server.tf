@@ -1,9 +1,9 @@
 # 추론 서버(data-ml-pipeline serving/, PR #24) dev 배포에 필요한 GCP 자원 (이슈 #76).
 # 추론 서버 Pod는 쿠버네티스 계정 inference/inference-server → GCP 서비스 계정 inference-server로 실행된다.
-# inference-server 계정과 feast/ 읽기 권한은 #57(feast-registry.tf)이 만든다. 머지 전이라 이메일·이름 문자열로 참조한다.
+# inference-server 계정과 feast/ 읽기 권한은 #57(feast-registry.tf)이 만든다. 그 리소스를 직접 참조해 순서(의존)를 Terraform이 알게 한다.
 # 쿠버네티스 쪽(Namespace, Deployment, 내부 LB Service)은 k8s/inference-server/inference-server.yaml.
 locals {
-  inference_sa_email     = "inference-server@${var.project_id}.iam.gserviceaccount.com"
+  inference_sa_email     = google_service_account.inference_server.email
   inference_sa_member    = "serviceAccount:${local.inference_sa_email}"
   inference_namespace    = "inference"
   inference_ksa          = "inference-server"
@@ -17,9 +17,8 @@ locals {
 variable "inference_model_uploaders" {
   description = "추론 서버 이미지와 모델 파일(models/pctr/)을 올리는 사람의 구글 계정 목록. 코드에 적지 않고 로컬 terraform.tfvars로 받는다."
   type        = list(string)
-  default     = []
-
-  # 값을 넣지 않고 apply하면 이미 준 권한이 조용히 삭제된다. 빈 목록을 막는다.
+  # 기본값 없음(필수). 값을 넣지 않고 apply하면 이미 준 권한이 조용히 삭제되므로 빈 목록도 막는다.
+  # 값은 terraform.tfvars에 넣는다(terraform.tfvars.example 참고).
   validation {
     condition     = length(var.inference_model_uploaders) > 0
     error_message = "inference_model_uploaders가 비어 있습니다. terraform.tfvars에 업로드할 구글 계정을 넣어 주세요."
@@ -29,7 +28,7 @@ variable "inference_model_uploaders" {
 # --- Workload Identity: 쿠버네티스 계정 → GCP 계정 ------------------------------
 # inference 네임스페이스의 inference-server 쿠버네티스 계정만 이 GCP 계정으로 행동할 수 있다. 키 파일은 없다.
 resource "google_service_account_iam_member" "inference_workload_identity" {
-  service_account_id = "projects/${var.project_id}/serviceAccounts/${local.inference_sa_email}"
+  service_account_id = google_service_account.inference_server.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "serviceAccount:${var.project_id}.svc.id.goog[${local.inference_namespace}/${local.inference_ksa}]"
 }
