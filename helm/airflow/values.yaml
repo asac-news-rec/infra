@@ -64,6 +64,7 @@ apiServer:
       iam.gke.io/gcp-service-account: airflow@final-project-513508.iam.gserviceaccount.com
 
 # 로깅 내보내기 DAG가 쓰는 DB 접속 문자열을 Secret에서 환경 변수로 주입한다(이슈 #37, #52). 모든 Airflow 컨테이너에 들어간다.
+# 실제로 쓰는 것은 scheduler뿐이다. 알고 쓰는 위험이며 이유와 후속은 README "알고 쓰는 위험".
 # 이 차트의 env 값은 valueFrom을 받지 않아 secret 값을 쓴다. Secret은 값 파일에 넣지 않고 README의 절차로 kubectl로만 만든다.
 secret:
   - envName: LOGGING_DATABASE_URL

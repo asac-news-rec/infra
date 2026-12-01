@@ -9,12 +9,28 @@
 - 메타데이터 DB는 차트에 들어 있는 PostgreSQL(디스크 사용). 나중에 Cloud SQL로 바꿉니다.
 - 외부 접속(GitHub 등)은 Cloud NAT(이슈 #36)가 필요합니다.
 
+## 먼저 있어야 하는 것 (새 프로젝트에서 처음부터 만들 때 순서, PR #39 리뷰)
+이 값 파일은 아래 리소스가 이미 있다고 보고 씁니다. 새 프로젝트(계정 교체)에서는 이 순서로 만듭니다.
+1. Cloud NAT: `nat.tf`(PR #38, 머지됨). 없으면 git sync가 GitHub에 못 닿습니다.
+2. 베스천의 Role 생성 권한: `bastion-rbac.tf`(PR #44). 없으면 `rbac.create: true` 설치가 거부됩니다.
+3. GCP 서비스 계정 `airflow`와 Workload Identity 연결: `airflow-sa.tf`(PR #45, 머지됨).
+4. Airflow 로그 버킷 `<프로젝트-ID>-airflow-logs`: `airflow-logs.tf`(PR #51). 없으면 원격 로그 쓰기가 실패합니다.
+5. Cloud SQL Auth Proxy Service `cloud-sql-proxy.airflow.svc`: `k8s/cloud-sql-proxy/`(PR #53). 로깅 내보내기 DAG의 DB 접속 주소입니다.
+6. 그다음 아래 "설치 순서", 이어서 이 문서의 날짜별 변경(이미지, Secret, env)을 적용합니다.
+
+## 계정 교체 때 바꿀 값
+프로젝트 ID `final-project-513508`이 `values.yaml`에 직접 들어 있습니다: 이미지 주소 3곳(`images.airflow`, `images.gitSync`, `postgresql.image`), 서비스 계정 주석 3곳(`scheduler`, `triggerer`, `apiServer`), 로그 버킷 주소(`config.logging.remote_base_log_folder`), env의 `GCS_BUCKET`·`GOOGLE_CLOUD_PROJECT`. 이 문서의 명령에 있는 프로젝트 ID와 `airflow-task` 주석도 함께 바꿉니다.
+
+## 알고 쓰는 위험 (후속 이슈에서 줄임)
+- **DB 접속 문자열이 모든 Airflow 컨테이너에 들어갑니다.** `secret` 값은 차트가 scheduler뿐 아니라 api-server, dag-processor, triggerer, 초기화 Job에도 넣습니다. 실제로 쓰는 것은 내보내기 DAG가 도는 scheduler뿐입니다. 계정 `logging_airflow`는 `behavior_logs`의 로그 읽기·내보내기 기록·오래된 로그 삭제만 할 수 있고, 클러스터 접속은 베스천으로만 되므로 지금은 받아들입니다. scheduler에만 넣는 방식(컴포넌트별 env) 또는 Secret backend는 후속 이슈에서 검토합니다.
+- **scheduler, triggerer, api-server, 작업 Pod(`airflow-task`)가 같은 GCP 서비스 계정 `airflow`를 씁니다.** 그래서 화면만 보여 주는 api-server와, DAG 작성자가 띄우는 작업 Pod도 행동 로그 버킷 쓰기·삭제, BigQuery 편집, Secret 읽기 같은 권한을 똑같이 가집니다. DAG는 data-ml-pipeline main에 리뷰를 거쳐 머지된 것만 돌기 때문에 지금은 받아들입니다. 역할별로 계정을 나누는 것(api-server는 로그 버킷 읽기만)은 후속 이슈에서 검토합니다.
+
 ## 설치 순서 (베스천 안에서)
 1. 노드를 켭니다(고정 노드 2개 권장). 메모리와 CPU가 모자라면 파드가 `Pending`으로 남습니다.
 2. 읽기 전용 토큰을 만듭니다. 조직 정책으로 deploy key를 쓸 수 없습니다(2026-11-16 확인). GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token.
    - Resource owner: `asac-news-rec`, Repository access: Only select repositories → `data-ml-pipeline`
    - Repository permissions: Contents → **Read-only** (Metadata는 자동)
-   - Expiration: 2026-12-31 (최종발표 12/17 이후)
+   - Expiration: 60일(11/16 생성, 만료 2027-01-15). 최종 발표(12/17) 이후까지 쓰도록 잡았습니다. 만료 전에 같은 절차로 새로 만들고 Secret을 바꿉니다.
    - 조직이 승인을 요구하면 승인 요청이 가므로 승인 뒤에 사용할 수 있습니다. 토큰은 화면에 한 번만 보이니 채팅과 저장소에 올리지 않습니다.
 3. 토큰이 저장소를 읽을 수 있는지 먼저 시험합니다(WSL). 토큰은 화면에 보이지 않게 입력합니다.
    ```bash
@@ -76,9 +92,9 @@
   docker build -f ~/infra/docker/airflow/Dockerfile -t asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/airflow:3.2.2-logging-8bacd79 context
   docker push asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/airflow:3.2.2-logging-8bacd79
   ```
-- DB 접속 문자열 Secret(`logging-airflow-database-url`, 키 `LOGGING_DATABASE_URL`): 비밀번호가 화면과 베스천에 남지 않게, WSL에서 만들어 ssh 입력으로 흘려 보냅니다.
+- DB 접속 문자열 Secret(`logging-airflow-database-url`, 키 `LOGGING_DATABASE_URL`): 비밀번호가 화면과 베스천에 남지 않게, WSL에서 만들어 ssh 입력으로 흘려 보냅니다. 비밀번호에 `@ / : % #` 같은 문자가 있으면 접속 주소가 잘못 읽히므로 **비밀번호를 URL 인코딩(percent-encoding)해서** 넣습니다(PR #39 리뷰). 11/17에 만든 비밀번호는 `openssl rand -base64 24 | tr -d '/+=\n'`라 영문·숫자뿐이었지만, 다른 비밀번호에도 안전하게 이 방식으로 만듭니다.
   ```bash
-  printf 'postgresql://logging_airflow:%s@cloud-sql-proxy.airflow.svc:5432/behavior_logs' "$(gcloud secrets versions access latest --secret=logging-airflow-db-password)" | gcloud compute ssh news-rec-bastion --zone asia-northeast3-a --tunnel-through-iap --project final-project-513508 --command 'kubectl create secret generic logging-airflow-database-url -n airflow --from-file=LOGGING_DATABASE_URL=/dev/stdin'
+  gcloud secrets versions access latest --secret=logging-airflow-db-password | python3 -c 'import sys, urllib.parse; pw = sys.stdin.read().rstrip("\n"); print("postgresql://logging_airflow:%s@cloud-sql-proxy.airflow.svc:5432/behavior_logs" % urllib.parse.quote(pw, safe=""), end="")' | gcloud compute ssh news-rec-bastion --zone asia-northeast3-a --tunnel-through-iap --project final-project-513508 --command 'kubectl create secret generic logging-airflow-database-url -n airflow --from-file=LOGGING_DATABASE_URL=/dev/stdin'
   ```
   비밀번호를 바꾸면 Secret을 다시 만들고(`kubectl delete secret` 후 위 명령) 스케줄러 파드를 다시 시작합니다.
 - 적용: `values.yaml`의 `images.airflow`와 `secret`(차트의 `env`는 `valueFrom`을 받지 않아 `secret` 값을 씁니다). 베스천의 `~/airflow-values.yaml`이 오래되었을 수 있어 저장소의 값 파일을 복사하거나 `--reuse-values --set`을 씁니다. 11/18 11:13에는 아래로 적용했습니다(REVISION 8).
