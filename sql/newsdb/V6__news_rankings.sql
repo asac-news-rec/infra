@@ -6,6 +6,15 @@
 -- Flyway 버전 파일 형식. Flyway 도입 전이라(#61) 사람이 psql -1로 한 번 적용한다.
 -- 실행: postgres 계정(테이블 소유자). 비밀번호는 psql 변수 ranker_pw로 넘긴다(이 파일에는 비밀번호가 없다).
 -- 집계 계정은 gcloud sql users create로 만들면 cloudsqlsuperuser가 붙으므로 SQL로 만든다(V4와 같음).
+-- 적용 전 조건: article_views(V5, PR #86)·article_likes(백엔드가 만든 표)가 먼저 있어야 한다. 없으면 GRANT가 실패하고 psql -1이라 전체가 취소된다.
+--
+-- 롤백(postgres로, psql -1, 데이터가 쌓이기 전에만):
+--   REVOKE ALL ON public.news_ranking_snapshots, public.news_rankings FROM news_app;
+--   DROP TABLE public.news_rankings, public.news_ranking_snapshots;
+--   REVOKE ALL ON public.news_articles, public.article_views, public.article_likes FROM news_ranker;
+--   REVOKE USAGE ON SCHEMA public FROM news_ranker; REVOKE CONNECT ON DATABASE newsdb FROM news_ranker;
+--   DROP ROLE news_ranker;
+-- Secret news-db-ranker-password는 news-ranking.tf에서 prevent_destroy를 먼저 빼야 destroy할 수 있다.
 
 -- 1. 테이블 (태원 님이 #89에 준 SQL 그대로. BEGIN/COMMIT은 psql -1이 대신한다)
 CREATE TABLE IF NOT EXISTS public.news_ranking_snapshots (
