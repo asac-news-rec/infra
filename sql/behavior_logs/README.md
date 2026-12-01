@@ -8,6 +8,7 @@ Cloud SQL `news-rec-pg`의 데이터베이스 `behavior_logs`(로깅 DB)에 사�
 | V1 | `logging_airflow`에 내보내기용 권한(원본: frontend `8bacd79` `airflow-grants.sql`) | #58 | 2026-11-23 14:41 KST, 장주현 (logging_api 계정, psql -1) |
 | V2 | 대조용 조회 계정 `logging_readonly` 생성, `behavior_logs` 접속. 비밀번호는 Secret `logging-db-readonly-password`(세호 님 계정에 읽기 권한) | 세호 님 요청(11/25) | 2026-11-25 14:15 KST, 장주현 (postgres 계정, psql -1) |
 | V3 | `logging_readonly`에 `behavior_logging` 사용과 표 4개(served_records, action_records, export_jobs, export_members) SELECT | 세호 님 요청(11/25) | 2026-11-25 14:15 KST, 장주현 (logging_api 계정, psql -1) |
+| V4 | `logging_airflow`에 `inbox_counts`(로그 건수 장부) SELECT·UPDATE. 로깅 2차 개선(frontend #73)의 트리거 때문에 prune에 필요 | #91 | 2026-12-01 11:21 KST, 장주현 (logging_api 계정) |
 
 ## 적용 방법 (WSL)
 
@@ -17,6 +18,8 @@ Cloud SQL `news-rec-pg`의 데이터베이스 `behavior_logs`(로깅 DB)에 사�
 3. `postgres`로 실행하면 테이블 권한이 경고만 남기고 적용되지 않는다(소유자가 아니므로). 적용 후 `has_table_privilege`로 확인한다.
 
 ## 되돌리기
+
+V4 되돌리기: `logging_api`로 `REVOKE SELECT, UPDATE ON behavior_logging.inbox_counts FROM logging_airflow;` (단, 되돌리면 prune이 권한 오류로 실패할 수 있음)
 
 V1 되돌리기는 두 계정으로 나눠 실행합니다(PR #68 리뷰).
 1. `logging_api`(스키마·표 소유자): `REVOKE ALL ON ALL TABLES IN SCHEMA behavior_logging FROM logging_airflow; REVOKE USAGE ON SCHEMA behavior_logging FROM logging_airflow;`

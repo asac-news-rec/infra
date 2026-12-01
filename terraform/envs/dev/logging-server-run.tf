@@ -138,6 +138,16 @@ resource "google_cloud_run_v2_service" "logging_server" {
         name  = "LOGGING_STORE"
         value = "postgres"
       }
+      # 연결 풀(로깅 병목 개선, frontend #66·#73). 12/1 13:45 gcloud로 켠 값을 코드에 맞춘다(이슈 #91).
+      # 오류가 다시 나면 "false"로 바꾼다. 크기 4는 Cloud SQL max_connections 50 안에서 최대 인스턴스 1 기준.
+      env {
+        name  = "LOGGING_POSTGRES_POOL_ENABLED"
+        value = "true"
+      }
+      env {
+        name  = "LOGGING_POSTGRES_POOL_SIZE"
+        value = "4"
+      }
       # Unix 소켓(/cloudsql/...) 접속 문자열. Secret과 읽기 권한은 PR #53(#52)에서 만들었다.
       env {
         name = "LOGGING_DATABASE_URL"
