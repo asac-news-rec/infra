@@ -101,9 +101,13 @@ gcloud sql users create newsapp --instance=news-rec-pg --prompt-for-password
 
 - **호출 인증**: 인그레스는 모든 경로 허용이지만 IAM 인증이 필요합니다. 호출 쪽은 Cloud Run ID 토큰(`X-Serverless-Authorization` 헤더)과 앱 공유 토큰(`Authorization: Bearer`)을 둘 다 보냅니다. ID 토큰의 audience는 출력 `logging_server_url`입니다.
 - **이미지**: 최초 이미지(`8bacd79` 태그)만 사람이 올리고, 이후는 frontend workflow(`logging-fastapi.yml`)가 커밋 SHA 태그로 갱신합니다. Terraform은 이미지 변경을 무시합니다(`ignore_changes`).
+- **인그레스를 모든 경로로 둔 이유**(PR #68 리뷰): 호출하는 `news-feed`는 VPC 연결이 `private-ranges-only`라, `*.run.app` 공개 주소로 가는 요청은 VPC가 아니라 인터넷으로 나갑니다. 그래서 `internal`로 바꾸면 `news-feed` 호출이 막힙니다. 대신 `allUsers` 호출 권한은 없고 `news-feed-run`만 `run.invoker`라, ID 토큰 없는 요청은 403입니다(11/23 확인). 내부 전용으로 좁히려면 `news-feed` 송신을 `all-traffic`으로 바꾸는 등 별도 검토가 필요합니다.
+- **토큰 교체 순서**: 두 서비스 모두 Secret `latest`를 **인스턴스가 시작할 때** 읽습니다. 새 버전을 추가해도 떠 있는 인스턴스는 옛 값을 씁니다. 앱이 토큰을 하나만 받으므로 ① `gcloud secrets versions add logging-api-token` ② `logging-server` 새 리비전 ③ 바로 이어 `news-feed` 새 리비전 순서로 진행하고, ②~③ 사이 짧은 동안은 로그 저장이 401로 실패할 수 있습니다. 문제가 생기면 옛 버전을 다시 `enable`하고 두 서비스를 같은 순서로 재배포합니다.
 - **frontend 저장소 변수**(logging-production 환경): `GCP_WORKLOAD_IDENTITY_PROVIDER`=`projects/<프로젝트 번호>/locations/global/workloadIdentityPools/github/providers/github`, `GCP_DEPLOY_SERVICE_ACCOUNT`=출력 `logging_deploy_service_account`, `LOGGING_IMAGE`=출력 `logging_server_image`, `GCP_PROJECT`, `RUN_REGION`.
 
 ### 적용 순서 (WSL, `terraform/envs/dev`)
+
+**새 프로젝트에서 처음부터 만들 때**(계정 교체 등): Cloud SQL 인스턴스·`logging-api-database-url` Secret·`logging-server`의 `cloudsql.client`(PR #53) → 아래 1차 → Secret 값·최초 이미지 → 2차 순서입니다. 이 파일은 PR #53 리소스를 이름 문자열로 참조해서 Terraform이 순서를 알지 못합니다. #53 머지 뒤 리소스 참조로 바꾸는 일은 후속 이슈로 남겼습니다.
 
 Cloud Run 리비전은 Secret 값과 이미지가 있어야 뜨므로 두 번에 나눠 적용합니다. 이 state에는 머지 전 PR의 리소스가 있어 전체 plan을 쓰지 않고 `-target`만 씁니다.
 

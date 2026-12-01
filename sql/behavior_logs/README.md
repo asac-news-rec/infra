@@ -18,7 +18,11 @@ Cloud SQL `news-rec-pg`의 데이터베이스 `behavior_logs`(로깅 DB)에 사�
 
 ## 되돌리기
 
-`REVOKE ALL ON ALL TABLES IN SCHEMA behavior_logging FROM logging_airflow; REVOKE USAGE ON SCHEMA behavior_logging FROM logging_airflow;` (`logging_api`로 실행)
+V1 되돌리기는 두 계정으로 나눠 실행합니다(PR #68 리뷰).
+1. `logging_api`(스키마·표 소유자): `REVOKE ALL ON ALL TABLES IN SCHEMA behavior_logging FROM logging_airflow; REVOKE USAGE ON SCHEMA behavior_logging FROM logging_airflow;`
+2. `postgres`(DB 접속 권한): `REVOKE CONNECT ON DATABASE behavior_logs FROM logging_airflow;`
+
+V1은 위 표대로 11/23 14:41에 이미 적용했습니다. 남은 일은 Airflow 내보내기 실행 확인이었고, 11/25부터 5분마다 자동 실행 중입니다(12/1 확인).
 
 V2·V3 적용(WSL, 터미널 A의 proxy를 켠 채로):
 1. `PGPASSWORD="$(gcloud secrets versions access latest --secret=news-db-admin-password)" psql "host=127.0.0.1 port=5433 dbname=behavior_logs user=postgres" -v ON_ERROR_STOP=1 -v ro_pw="$(gcloud secrets versions access latest --secret=logging-db-readonly-password)" -1 -f sql/behavior_logs/V2__logging_readonly_role.sql`
