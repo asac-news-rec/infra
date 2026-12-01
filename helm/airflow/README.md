@@ -119,3 +119,9 @@ helm -n airflow uninstall airflow
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-b84398c --timeout 10m --wait
   ```
+
+- 12/1 추가(이슈 #91, frontend #72·#73): 세호 님 로깅 병목 2차 개선 코드를 frontend `c539a07`로 올렸습니다. 새 표 `inbox_counts`(로그 건수 장부)를 트리거가 고치므로, Airflow의 오래된 로그 삭제(prune)가 막히지 않게 먼저 `logging_airflow`에 SELECT·UPDATE를 줬습니다(11:21, `sql/behavior_logs/V4__inbox_counts_grant.sql`, PR #68). 새 의존성 `psycopg-pool`은 Airflow 경로(`interval_export` → `postgres.py`)에서 불러오지 않아 이미지에 넣지 않았습니다. 이미지 digest `sha256:20853535…`, 13:14(KST) 적용(REVISION 12), 백업은 베스천 `~/airflow-values-before-c539a07.yaml`. 확인: 스케줄러 이미지 태그, `import logging_service.interval_export` ok, 교체 뒤 내보내기 13:30·13:35 success.
+
+  ```bash
+  helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-c539a07 --timeout 10m --wait
+  ```
