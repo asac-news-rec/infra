@@ -113,6 +113,32 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 | `helm`에서 `attempting to grant RBAC permissions not currently held` | 설치 계정(베스천)이 새 Role에 담긴 권한을 RBAC로 갖지 않았다는 뜻입니다. `bastion-rbac.tf`의 `container.roles.escalate`·`bind`를 확인하세요(IAM 반영에 1~2분) |
 | `helm upgrade`에서 `updates to statefulset spec ... forbidden` | 디스크 크기 같은 바꿀 수 없는 값이 실행 중인 것과 다릅니다. 값 파일 대신 `--reuse-values --set <키>=<값>`으로 실제 설치된 값을 재사용합니다 |
 
+## 로깅 서버 Cloud Run (이슈 #58)
+
+`logging-server-run.tf`가 만드는 것: 공유 토큰 Secret `logging-api-token`(값 제외)과 읽기 권한 2개(`logging-server`, `news-feed-run`), 배포 계정 `logging-deploy`와 권한 4개(WIF, 이미지 쓰기, `logging-server` 계정 사용, 서비스 갱신), Cloud Run `logging-server`, 호출 권한(`news-feed-run`만).
+
+- **호출 인증**: 인그레스는 모든 경로 허용이지만 IAM 인증이 필요합니다. 호출 쪽은 Cloud Run ID 토큰(`X-Serverless-Authorization` 헤더)과 앱 공유 토큰(`Authorization: Bearer`)을 둘 다 보냅니다. ID 토큰의 audience는 출력 `logging_server_url`입니다.
+- **이미지**: 최초 이미지(`8bacd79` 태그)만 사람이 올리고, 이후는 frontend workflow(`logging-fastapi.yml`)가 커밋 SHA 태그로 갱신합니다. Terraform은 이미지 변경을 무시합니다(`ignore_changes`).
+- **인그레스를 모든 경로로 둔 이유**(PR #68 리뷰): 호출하는 `news-feed`는 VPC 연결이 `private-ranges-only`라, `*.run.app` 공개 주소로 가는 요청은 VPC가 아니라 인터넷으로 나갑니다. 그래서 `internal`로 바꾸면 `news-feed` 호출이 막힙니다. 대신 `allUsers` 호출 권한은 없고 `news-feed-run`만 `run.invoker`라, ID 토큰 없는 요청은 403입니다(11/23 확인). 내부 전용으로 좁히려면 `news-feed` 송신을 `all-traffic`으로 바꾸는 등 별도 검토가 필요합니다.
+- **토큰 교체 순서**: 두 서비스 모두 Secret `latest`를 **인스턴스가 시작할 때** 읽습니다. 새 버전을 추가해도 떠 있는 인스턴스는 옛 값을 씁니다. 앱이 토큰을 하나만 받으므로 ① `gcloud secrets versions add logging-api-token` ② `logging-server` 새 리비전 ③ 바로 이어 `news-feed` 새 리비전 순서로 진행하고, ②~③ 사이 짧은 동안은 로그 저장이 401로 실패할 수 있습니다. **롤백**(문제가 생기면): 두 서비스가 `latest`를 읽으므로 옛 버전을 다시 켜기만 해서는 돌아가지 않습니다(새 버전이 계속 `latest`). 옛 버전 **번호를 지정해** 같은 순서로 재배포합니다. ① 옛 번호 확인: `gcloud secrets versions list logging-api-token` ② `gcloud run services update logging-server --region asia-northeast3 --update-secrets=LOGGING_TOKEN=logging-api-token:<옛 번호>` ③ 바로 이어 `news-feed`도 같은 옵션(`LOGGING_TOKEN=logging-api-token:<옛 번호>`)으로 재배포 ④ 확인: `news-feed`에서 로그 저장 요청이 `logging-server`에 200으로 들어가는지(`logging-server` 요청 로그에 401이 없는지) 봅니다. 원인을 고친 뒤에는 두 서비스를 다시 `latest`로 돌립니다(`--update-secrets=LOGGING_TOKEN=logging-api-token:latest`). 그대로 두면 Terraform 코드(`version = "latest"`)와 달라집니다. 새 버전을 `disable`하는 방법은 쓰지 않습니다. `latest`가 꺼진 버전을 가리키면 새 인스턴스가 Secret을 읽지 못해 뜨지 않을 수 있습니다.
+- **frontend 저장소 변수**(logging-production 환경): `GCP_WORKLOAD_IDENTITY_PROVIDER`=`projects/<프로젝트 번호>/locations/global/workloadIdentityPools/github/providers/github`, `GCP_DEPLOY_SERVICE_ACCOUNT`=출력 `logging_deploy_service_account`, `LOGGING_IMAGE`=출력 `logging_server_image`, `GCP_PROJECT`, `RUN_REGION`.
+
+### 적용 순서 (WSL, `terraform/envs/dev`)
+
+**새 프로젝트에서 처음부터 만들 때**(계정 교체 등): Cloud SQL 인스턴스·`logging-api-database-url` Secret·`logging-server`의 `cloudsql.client`(PR #53) → 아래 1차 → Secret 값·최초 이미지 → 2차 순서입니다. 이 파일은 PR #53 리소스를 이름 문자열로 참조해서 Terraform이 순서를 알지 못합니다. #53 머지 뒤 리소스 참조로 바꾸는 일은 후속 이슈 #93으로 남겼습니다.
+
+Cloud Run 리비전은 Secret 값과 이미지가 있어야 뜨므로 두 번에 나눠 적용합니다. 이 state에는 머지 전 PR의 리소스가 있어 전체 plan을 쓰지 않고 `-target`만 씁니다.
+
+1. 1차(7개 추가): `terraform plan -out tfplan-58a -target=google_secret_manager_secret.logging_api_token -target=google_secret_manager_secret_iam_member.logging_token_server -target=google_secret_manager_secret_iam_member.logging_token_caller -target=google_service_account.logging_deploy -target=google_service_account_iam_member.logging_deploy_wif -target=google_artifact_registry_repository_iam_member.logging_deploy_writer -target=google_service_account_iam_member.logging_deploy_act_as` → `terraform apply tfplan-58a`
+2. Secret 값(48자 무작위, 화면에 남기지 않음): `openssl rand -base64 36 | tr -d '\n' | gcloud secrets versions add logging-api-token --data-file=-`
+3. 최초 이미지: frontend 커밋 `8bacd79`의 `services/logging-server`를 꺼내 빌드하고 `<logging_server_image>:8bacd79`로 push합니다(`gcloud auth configure-docker asia-northeast3-docker.pkg.dev` 먼저).
+4. 2차(3개 추가): `terraform plan -out tfplan-58b -target=google_cloud_run_v2_service.logging_server -target=google_cloud_run_v2_service_iam_member.logging_deploy_run -target=google_cloud_run_v2_service_iam_member.logging_invoker_news_feed` → `terraform apply tfplan-58b`
+5. 확인: `curl -H "X-Serverless-Authorization: Bearer $(gcloud auth print-identity-token)" "$(terraform output -raw logging_server_url)/health"`
+
+### 되돌리기
+
+위 두 묶음의 `-target`으로 `terraform destroy`(2차 먼저). Secret을 지우면 값도 사라지므로 다시 만들 때는 2번부터 반복합니다. 데이터는 Cloud SQL `behavior_logs`에 있어 서비스를 지워도 남습니다.
+
 ## MLflow 기록 저장소 (임시 예외)
 위 설명의 "상태는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 둔다"는 전제에 **현재 MLflow 기록은 예외**입니다. 실험 기록과 모델 버전은 클러스터 디스크(PVC)의 SQLite 파일에 있어서 노드를 꺼도 남지만 PVC를 지우면 사라집니다. 롤백과 백업은 `k8s/mlflow/README.md`를 보세요. Cloud SQL로 옮기는 것은 후속 작업입니다.
 
