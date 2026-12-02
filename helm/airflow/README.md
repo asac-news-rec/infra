@@ -141,3 +141,9 @@ helm -n airflow uninstall airflow
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-c539a07 --timeout 10m --wait
   ```
+
+- 12/2 추가(이슈 #97, frontend #81 `5aaeeca`): 세호 님이 로깅 DB를 스키마 v2로 바꾸면서(`inbox_counts` 표·트리거 삭제, `schema_version` 2) 로깅 서버는 자동 배포됐지만 Airflow는 `c539a07` 그대로라, 옛 코드의 버전 검사(1만 허용)에 걸려 13:30(KST)부터 내보내기가 `UNSUPPORTED_POSTGRES_SCHEMA_VERSION`으로 실패했습니다. Airflow 경로(`interval_export` → `exporter`·`gcs`·`postgres`)에 새 의존성이 없어 같은 Dockerfile로 `3.2.2-logging-5aaeeca`를 빌드했습니다(digest `sha256:a3d4fc7c…6bdfb`, 빌드 뒤 이미지 안 코드가 v2인지 확인). 14:06(KST) 적용(REVISION 13), 백업은 베스천 `~/airflow-values-before-5aaeeca.yaml`. 확인: 스케줄러 이미지 태그, 교체 뒤 첫 내보내기 14:11 success, 실패 구간을 `airflow tasks clear export_behavior_logs -s 2026-12-02T04:00:00+00:00 -e <지금> --only-failed -y`로 다시 실행해 13:25~14:15 전부 success. 다시 돈 구간은 로그가 없어 `rows=0 jobs=0`(GCS 파일은 로그가 있는 구간만 생김). **되돌리기 주의**: DB가 v2라 옛 이미지(`c539a07` 이전)로 돌아가면 같은 오류가 납니다. 문제가 생기면 새 이미지를 고쳐 올립니다.
+
+  ```bash
+  helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-5aaeeca --timeout 10m --wait
+  ```
