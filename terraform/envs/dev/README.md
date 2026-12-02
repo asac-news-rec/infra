@@ -2,13 +2,14 @@
 
 팀이 쓸 **기본 리소스**(원본 로그·모델 버킷, 도커 이미지 창고, 서비스 계정)를 만드는 곳입니다. 환경은 `dev` 하나만 씁니다.
 
-## 만들어지는 것 (예상 13개, `plan`에서 확인)
+## 만들어지는 것 (정확한 개수는 `plan`에서 확인)
 | 파일 | 리소스 |
 |---|---|
 | `apis.tf` | API 6개 켜기 (artifactregistry, run, secretmanager, bigquery, logging, monitoring) |
 | `storage.tf` | 원본 로그 버킷 `<project>-raw-logs`, 모델 파일 버킷 `<project>-model-artifacts` |
 | `registry.tf` | 도커 이미지 창고 `news-rec` (태그 없는 이미지는 7일 뒤 삭제) |
 | `iam.tf` | 서비스 계정 `logging-server`, `github-actions`와 최소 권한 |
+| `bigquery.tf` | BigQuery 데이터셋 6개(`raw`, `clean`, `agg`, `feat`, `train`, `dev_yoonmo`)와 data-ml 사용자 권한(쿼리 실행·읽기 세션, 데이터셋별 편집, raw-logs 읽기, `simulator/` 쓰기) (이슈 #29) |
 | `ml-pipeline-access.tf` | 데이터 파이프라인 DAG용 권한(이슈 #73): `airflow` 계정에 행동 로그 버킷 읽기, BigQuery `raw`·`clean`·`feat` 편집, 임베딩 DB 읽기 계정 비밀번호 Secret `news-db-ml-reader-password`와 읽기 권한 |
 | `news-ranking.tf` | 뉴스 순위 집계 DAG용 DB 계정 비밀번호 Secret `news-db-ranker-password`와 `airflow` 계정의 읽기 권한(이슈 #89). 계정·표는 `sql/newsdb/V6__news_rankings.sql` |
 
@@ -24,7 +25,7 @@ cd terraform/envs/dev
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-`terraform.tfvars`의 `project_id`를 실제 프로젝트 ID로 바꿉니다.
+`terraform.tfvars`의 `project_id`를 실제 프로젝트 ID로 바꿉니다. `data_ml_users`(data-ml 개발자 구글 계정)도 **반드시** 채웁니다. 비워 두면 `bigquery.tf`의 validation 때문에 `plan`이 실패합니다. 모든 팀원이 같은 값을 넣어야 합니다.
 
 2. 초기화. 상태 버킷 이름은 코드에 쓰지 않고 여기서 넘깁니다.
 
