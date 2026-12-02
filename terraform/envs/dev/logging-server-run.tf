@@ -72,7 +72,7 @@ resource "google_service_account_iam_member" "logging_deploy_wif" {
 # 그래서 이 계정은 같은 저장소의 다른 이미지(news-feed, airflow, inference-server 등)에도 태그를 올리거나 덮어쓸 수 있다.
 # 지금은 받아들인다: ① 이 계정을 쓸 수 있는 것은 frontend 저장소 logging-production 환경의 main 배포 job뿐(WIF subject)
 # ② 우리 이미지 태그는 커밋 SHA라 같은 태그를 다시 올리지 않는다 ③ frontend-deploy·github-actions도 같은 저장소 writer다.
-# 로깅 전용 저장소로 나누는 것은 후속 이슈에서 검토한다(frontend workflow의 이미지 주소도 함께 바뀌어야 함).
+# 로깅 전용 저장소로 나누는 것은 후속 이슈 #93에서 검토한다(frontend workflow의 이미지 주소도 함께 바뀌어야 함).
 resource "google_artifact_registry_repository_iam_member" "logging_deploy_writer" {
   project    = var.project_id
   location   = google_artifact_registry_repository.images.location
