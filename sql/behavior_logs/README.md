@@ -9,6 +9,7 @@ Cloud SQL `news-rec-pg`의 데이터베이스 `behavior_logs`(로깅 DB)에 사�
 | V2 | 대조용 조회 계정 `logging_readonly` 생성, `behavior_logs` 접속. 비밀번호는 Secret `logging-db-readonly-password`(세호 님 계정에 읽기 권한) | 세호 님 요청(11/25) | 2026-11-25 14:15 KST, 장주현 (postgres 계정, psql -1) |
 | V3 | `logging_readonly`에 `behavior_logging` 사용과 표 4개(served_records, action_records, export_jobs, export_members) SELECT | 세호 님 요청(11/25) | 2026-11-25 14:15 KST, 장주현 (logging_api 계정, psql -1) |
 | V4 | `logging_airflow`에 `inbox_counts`(로그 건수 장부) SELECT·UPDATE. 로깅 2차 개선(frontend #73)의 트리거 때문에 prune에 필요 | #91 | 2026-12-01 11:21 KST, 장주현 (logging_api 계정) |
+| (V4 무효) | 세호 님 스키마 v2 전환(frontend #81 `5aaeeca`)으로 `inbox_counts` 표·트리거가 삭제되어 V4 권한도 함께 사라짐. 우리가 실행한 SQL 없음. **V4를 다시 적용하지 않는다**(표가 없어 실패) | #97 | 2026-12-02 확인 |
 
 ## 적용 방법 (WSL)
 
@@ -19,7 +20,7 @@ Cloud SQL `news-rec-pg`의 데이터베이스 `behavior_logs`(로깅 DB)에 사�
 
 ## 되돌리기
 
-V4 되돌리기: `logging_api`로 `REVOKE SELECT, UPDATE ON behavior_logging.inbox_counts FROM logging_airflow;` (단, 되돌리면 prune이 권한 오류로 실패할 수 있음)
+V4 되돌리기: 12/2 스키마 v2 전환으로 `inbox_counts`가 없어져 되돌릴 것이 없습니다(#97).
 
 V1 되돌리기는 두 계정으로 나눠 실행합니다(PR #68 리뷰).
 1. `logging_api`(스키마·표 소유자): `REVOKE ALL ON ALL TABLES IN SCHEMA behavior_logging FROM logging_airflow; REVOKE USAGE ON SCHEMA behavior_logging FROM logging_airflow;`
