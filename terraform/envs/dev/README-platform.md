@@ -14,7 +14,10 @@
 | `gke.tf` | GKE Standard 클러스터 1개(비공개, 한 구역) | Valkey, MLflow, 추론 서버(필요하면 Airflow)가 올라갈 곳. 관리 주소에 공개 IP가 없고 배스천에서만 접속 |
 | `gke-nodepools.tf` | 노드 풀 2개(`fixed`, `worker`), 노드용 서비스 계정과 권한 | `fixed`는 항상 떠 있어야 하는 것, `worker`는 작업용(Spot, 일이 없으면 0개) |
 | `registry.tf` | (추가) `dockerhub-mirror` 저장소 | 비공개 노드가 인터넷 없이 Docker Hub 이미지를 받는 복사본 |
-| `cloudsql.tf` | Cloud SQL 인스턴스 + DB `newsdb` | 뉴스 DB. 가장 작은 사양, 삭제 방지, 매일 백업 |
+| `cloudsql.tf` | Cloud SQL 인스턴스 + DB `newsdb` | 뉴스 DB. g1-small(공유 코어), 삭제 방지, 매일 백업 |
+| `cloudsql-databases.tf` | DB `behavior_logs`, `airflow`, `mlflow` | 같은 인스턴스 안에서 서비스별 DB 분리(멘토 11/5). 계정은 Terraform 밖에서 생성. 모든 DB(`newsdb` 포함)는 `deletion_policy = "ABANDON"`이라 코드에서 지워도 실제 DB는 남음 |
+| `cloudsql-proxy.tf` | 서비스 계정 `cloudsql-proxy`, `roles/cloudsql.client`, Workload Identity 연결 | Auth Proxy용. 파드 매니페스트는 `k8s/cloud-sql-proxy/` |
+| `logging-server-db.tf` | `logging-server`의 `roles/cloudsql.client`, Secret 껍데기 3개(`logging-api-database-url`, `logging-api-db-password`, `logging-airflow-db-password`)와 접속 Secret 읽기 권한 | 로깅 서버(Cloud Run)가 Cloud SQL 소켓으로 접속. Secret 값(버전)은 Terraform 밖에서 넣음 |
 
 ## 설계 결정
 - **GKE는 비공개 Standard 클러스터**입니다(멘토 11/5, 이슈 #21). 노드와 관리 주소 모두 공개 IP가 없고, 관리 주소에는 VPC 서브넷(배스천이 있는 곳) 안에서만 접속됩니다. 내 컴퓨터에서 직접 `kubectl`은 되지 않으며 **배스천을 거쳐야** 합니다.
@@ -65,19 +68,30 @@ kubectl get namespaces
 
 ## DB 사용자 만들기 (비밀번호는 코드에 쓰지 않음)
 ```bash
-gcloud sql users create newsapp --instance=news-rec-pg --prompt-for-password
+PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secrets versions add logging-api-db-password --data-file=- && gcloud sql users create logging_api --instance=news-rec-pg --password="$PW"; unset PW
 ```
-`--prompt-for-password` 옵션 지원 여부는 gcloud 버전에 따라 다릅니다(**[확인 필요]**). 비밀번호는 Secret Manager에 따로 보관합니다. 채팅과 레포에는 올리지 않습니다.
+gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 있습니다. 위 명령은 비밀번호를 화면에 출력하지 않고 Secret Manager에 먼저 저장한 뒤 같은 값으로 계정을 만듭니다. 비밀번호는 채팅과 레포에 올리지 않습니다.
+- Secret 껍데기는 Terraform(`logging-server-db.tf`)이 만들므로, 처음부터 다시 만들 때는 `terraform apply` 다음에 위 명령으로 **값만** 넣습니다. 11/17~18에 gcloud로 먼저 만든 3개는 11/30에 `terraform import`로 가져왔습니다.
+- 계정: `logging_api`, `logging_airflow`(시크릿 `logging-api-db-password`, `logging-airflow-db-password`). 권한(GRANT)은 서비스 담당자가 검증한 SQL로 부여합니다.
+- 접속: 클러스터 안에서 `cloud-sql-proxy.airflow.svc:5432`(Auth Proxy, `k8s/cloud-sql-proxy/`). NetworkPolicy로 `airflow` 네임스페이스에서만 들어올 수 있습니다.
+- `max_connections`는 g1-small에서 50입니다(2026-11-17 실측). 서비스별 연결 풀 크기를 합쳐 이 값을 넘지 않게 합니다.
 
 ## 비용과 끄는 법 (공식 가격 계산기로 확인 필요)
 - **노드(VM)는 켜져 있는 시간만큼 과금**됩니다. 노드가 0개이면 노드 요금이 없습니다. 한 구역(zonal) 클러스터의 관리비는 월 무료 혜택 대상으로 알려져 있습니다(**[확인 필요]**).
-- Cloud SQL(db-f1-micro)과 배스천(e2-micro)은 켜져 있는 동안 계속 과금됩니다. 배스천의 외부 IP는 **임시 IP**라서 VM을 중지하면 IP 요금도 나오지 않습니다(고정 IP는 중지해도 요금이 나오기 때문에 쓰지 않습니다).
+- Cloud SQL(db-g1-small)과 배스천(e2-micro)은 켜져 있는 동안 계속 과금됩니다. 배스천의 외부 IP는 **임시 IP**라서 VM을 중지하면 IP 요금도 나오지 않습니다(고정 IP는 중지해도 요금이 나오기 때문에 쓰지 않습니다).
 - **Cloud NAT** 요금은 세 가지입니다(공식 가격 문서 https://cloud.google.com/nat/pricing , 11/23 확인).
   - 게이트웨이: **NAT를 쓰는 VM 수**에 비례해 VM 1대당 시간당 $0.0014(32대에서 상한 $0.044). 외부 IP가 있는 배스천은 NAT를 쓰지 않으므로 세지 않습니다.
   - 데이터 처리: NAT를 지나는 데이터 1GiB당 $0.045(들어오고 나가는 양 모두). 인터넷 송신 요금은 따로 붙습니다.
   - 외부 IP: NAT가 쓰는 IP 1개당 시간당 $0.005.
   - 예: 고정 노드 2대 상시 + IP 1개면 시간당 약 $0.0078(한 달 약 $5.6)에 데이터 처리 요금이 더해집니다.
   - 노드가 0개이면 게이트웨이 요금과 데이터 처리 요금은 0입니다. 자동 할당(`AUTO_ONLY`) IP가 노드 0개일 때도 남아 과금되는지는 **[확인 필요]**입니다(`gcloud compute routers get-status news-rec-router --region asia-northeast3`로 확인). 비용을 확실히 0으로 하려면 NAT를 삭제합니다(아래 롤백 명령). 삭제하면 git sync와 외부 API 호출이 막힙니다.
+- **Cloud SQL 켜기·끄기와 사양 바꾸기**(PR #53 리뷰): 켜고 끄는 값(`activation_policy`)은 코드가 무시하고 `gcloud`로 바꿉니다.
+  - 끄기: `gcloud sql instances patch news-rec-pg --activation-policy=NEVER` (꺼 둔 동안 사양 요금은 없고 디스크·백업 요금만 남습니다)
+  - 켜기: `gcloud sql instances patch news-rec-pg --activation-policy=ALWAYS`
+  - **꺼 둔 상태에서 사양(`db_tier`)이나 `settings` 값을 바꾸고 `terraform apply`하면 400으로 실패합니다**("stopped and not started in the same operation", 11/17 18:23 실제 발생). Terraform은 켜는 값을 무시하므로 켜기를 함께 보내지 않기 때문입니다.
+  - 꺼 둔 상태에서 사양을 바꾸는 순서: ① `gcloud sql instances patch news-rec-pg --tier=<새 사양> --activation-policy=ALWAYS`(켜기와 변경을 한 번에) ② `variables-platform.tf`의 `db_tier`를 같은 값으로 고치고 `terraform plan -target=google_sql_database_instance.news`가 `No changes`인지 확인 ③ 다시 끌 거면 끄기 명령
+  - 사양을 바꾸면 인스턴스가 재시작되어 몇 분 동안 모든 서비스의 DB 연결이 끊깁니다.
+  - 요금: db-g1-small은 켜져 있는 동안 시간당 과금됩니다. 서울 리전 정확한 금액은 **[확인 필요]**(공식 가격 계산기, 결제 화면)입니다. 지금은 피드·로그 수집이 상시 쓰므로 켜 둡니다.
 - 배스천 중지: `gcloud compute instances stop news-rec-bastion --zone asia-northeast3-a`
 - **노드 켜기와 끄기**(고정 풀): 코드는 `node_count` 변경을 무시하므로 `gcloud`로 조정합니다. 상태(Airflow·MLflow 기록, 모델)는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 두는 것이 전제입니다.
   - 끄기: `gcloud container clusters resize news-rec-gke --node-pool fixed --num-nodes 0 --zone asia-northeast3-a`
@@ -94,6 +108,9 @@ gcloud sql users create newsapp --instance=news-rec-pg --prompt-for-password
 | `kubectl`이 시간 초과 | 내 컴퓨터가 아니라 **배스천 안에서** 실행하는지, `--internal-ip` 옵션을 붙였는지 확인 |
 | 파드가 `ImagePullBackOff` | 이미지가 `dockerhub-mirror`(또는 `news-rec`) 주소인지 확인. Docker Hub가 아닌 레지스트리의 이미지는 받지 못할 수 있음 |
 | 이미 같은 이름의 Cloud SQL이 있다 | 삭제된 인스턴스 이름은 일정 기간 다시 쓸 수 없습니다. `name_prefix`를 바꾸거나 기다립니다 |
+
+## MLflow 기록 저장소 (임시 예외)
+위 설명의 "상태는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 둔다"는 전제에 **현재 MLflow 기록은 예외**입니다. 실험 기록과 모델 버전은 클러스터 디스크(PVC)의 SQLite 파일에 있어서 노드를 꺼도 남지만 PVC를 지우면 사라집니다. 롤백과 백업은 `k8s/mlflow/README.md`를 보세요. Cloud SQL로 옮기는 것은 후속 작업입니다.
 
 ## Feast registry와 BigQuery 권한 (이슈 #57)
 `feast-registry.tf`와 `storage.tf`의 수명 규칙이 만듭니다.
