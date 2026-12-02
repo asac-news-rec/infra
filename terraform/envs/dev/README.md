@@ -9,6 +9,7 @@
 | `storage.tf` | 원본 로그 버킷 `<project>-raw-logs`, 모델 파일 버킷 `<project>-model-artifacts` |
 | `registry.tf` | 도커 이미지 창고 `news-rec` (태그 없는 이미지는 7일 뒤 삭제) |
 | `iam.tf` | 서비스 계정 `logging-server`, `github-actions`와 최소 권한 |
+| `news-generator.tf` | 뉴스 생성기용 Secret `openrouter-api-key`, `airflow` 계정의 Secret 읽기 2개, 썸네일 버킷 `images/` 한정 create·get (이슈 #59) |
 | `bigquery.tf` | BigQuery 데이터셋 6개(`raw`, `clean`, `agg`, `feat`, `train`, `dev_yoonmo`)와 data-ml 사용자 권한(쿼리 실행·읽기 세션, 데이터셋별 편집, raw-logs 읽기, `simulator/` 쓰기) (이슈 #29) |
 | `ml-pipeline-access.tf` | 데이터 파이프라인 DAG용 권한(이슈 #73): `airflow` 계정에 행동 로그 버킷 읽기, BigQuery `raw`·`clean`·`feat` 편집, 임베딩 DB 읽기 계정 비밀번호 Secret `news-db-ml-reader-password`와 읽기 권한 |
 | `news-ranking.tf` | 뉴스 순위 집계 DAG용 DB 계정 비밀번호 Secret `news-db-ranker-password`와 `airflow` 계정의 읽기 권한(이슈 #89). 계정·표는 `sql/newsdb/V6__news_rankings.sql` |
