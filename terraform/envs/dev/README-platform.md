@@ -1,6 +1,6 @@
 # 플랫폼: 네트워크, GKE, 배스천, Cloud SQL
 
-`apis-platform.tf`, `network.tf`, `gke.tf`, `gke-nodepools.tf`, `bastion.tf`, `cloudsql.tf`와 `*-platform.tf`가 만드는 것입니다. 기본 리소스(버킷, 이미지 창고 등)는 `README.md`(PR #8)를 보세요.
+`apis-platform.tf`, `network.tf`, `gke.tf`, `gke-nodepools.tf`, `bastion.tf`, `bastion-rbac.tf`, `cloudsql.tf`와 `*-platform.tf`가 만드는 것입니다. 기본 리소스(버킷, 이미지 창고 등)는 `README.md`(PR #8)를 보세요.
 
 ## 만들어지는 것 (`plan`에서 확인)
 이 문서의 처음 구성(PR #12)은 `15 + 3 × (bastion_users에 적은 사람 수)`개였습니다. 비공개 Standard 재구성(이슈 #21)으로 노드 풀, 노드 서비스 계정과 권한, Docker Hub 복사본 저장소가 추가되었고 GKE 클러스터는 새로 생성됩니다(옛 Autopilot 클러스터는 11/6에 삭제해 상태 파일에도 없으므로 `plan`에서 교체가 아니라 추가로 나타납니다). 정확한 개수는 `plan`에서 확인합니다.
@@ -11,10 +11,14 @@
 | `network.tf` | VPC, 서브넷, 방화벽 1개 | 우리 전용 네트워크. SSH는 IAP 대역에서만 허용 |
 | `nat.tf` | Cloud Router, Cloud NAT | 비공개 노드·파드가 인터넷으로 나가는 연결만 허용(들어오는 연결은 열리지 않음) |
 | `bastion.tf` | 서비스 계정, VM(임시 외부 IP), 권한들 | 팀원이 GKE에 들어가는 통로(작은 VM 1대) |
+| `bastion-rbac.tf` | 사용자 지정 역할 1개, 베스천 서비스 계정에 연결 | 베스천이 Helm 차트가 만드는 쿠버네티스 권한 규칙(Role, RoleBinding)을 만들 수 있게 함 (이슈 #43) |
 | `gke.tf` | GKE Standard 클러스터 1개(비공개, 한 구역) | Valkey, MLflow, 추론 서버(필요하면 Airflow)가 올라갈 곳. 관리 주소에 공개 IP가 없고 배스천에서만 접속 |
 | `gke-nodepools.tf` | 노드 풀 2개(`fixed`, `worker`), 노드용 서비스 계정과 권한 | `fixed`는 항상 떠 있어야 하는 것, `worker`는 작업용(Spot, 일이 없으면 0개) |
 | `registry.tf` | (추가) `dockerhub-mirror` 저장소 | 비공개 노드가 인터넷 없이 Docker Hub 이미지를 받는 복사본 |
-| `cloudsql.tf` | Cloud SQL 인스턴스 + DB `newsdb` | 뉴스 DB. 가장 작은 사양, 삭제 방지, 매일 백업 |
+| `cloudsql.tf` | Cloud SQL 인스턴스 + DB `newsdb` | 뉴스 DB. g1-small(공유 코어), 삭제 방지, 매일 백업 |
+| `cloudsql-databases.tf` | DB `behavior_logs`, `airflow`, `mlflow` | 같은 인스턴스 안에서 서비스별 DB 분리(멘토 11/5). 계정은 Terraform 밖에서 생성. 모든 DB(`newsdb` 포함)는 `deletion_policy = "ABANDON"`이라 코드에서 지워도 실제 DB는 남음 |
+| `cloudsql-proxy.tf` | 서비스 계정 `cloudsql-proxy`, `roles/cloudsql.client`, Workload Identity 연결 | Auth Proxy용. 파드 매니페스트는 `k8s/cloud-sql-proxy/` |
+| `logging-server-db.tf` | `logging-server`의 `roles/cloudsql.client`, Secret 껍데기 3개(`logging-api-database-url`, `logging-api-db-password`, `logging-airflow-db-password`)와 접속 Secret 읽기 권한 | 로깅 서버(Cloud Run)가 Cloud SQL 소켓으로 접속. Secret 값(버전)은 Terraform 밖에서 넣음 |
 
 ## 설계 결정
 - **GKE는 비공개 Standard 클러스터**입니다(멘토 11/5, 이슈 #21). 노드와 관리 주소 모두 공개 IP가 없고, 관리 주소에는 VPC 서브넷(배스천이 있는 곳) 안에서만 접속됩니다. 내 컴퓨터에서 직접 `kubectl`은 되지 않으며 **배스천을 거쳐야** 합니다.
@@ -23,6 +27,7 @@
 - **Cloud NAT는 나가는 연결만 허용**합니다(이슈 #36). 11/16 시험에서 NAT 없이는 GitHub, OpenRouter, registry.k8s.io에 8초 안에 닿지 않는 것을 확인했습니다. 밖에서 안으로 들어오는 연결은 열리지 않으며 접속은 계속 배스천뿐입니다. Airflow git sync와 OpenRouter 호출에 필요합니다.
 - **파드는 Workload Identity로 GCP에 접속**합니다(키 파일 없음). 파드별 서비스 계정 연결은 서비스를 올릴 때 추가합니다.
 - **배스천**은 임시 외부 IP를 가지지만 SSH 방화벽은 IAP 대역(35.235.240.0/20)에서만 열립니다. 로그인은 구글 계정(OS Login)이고 키 파일은 없습니다. 외부 IP는 `apt` 등 인터넷을 쓰기 위한 것이며(파드와 노드의 외부 접속은 Cloud NAT) GKE 접속 허용과는 무관합니다.
+- **베스천의 RBAC 권한**(이슈 #43): Helm 차트(예: Airflow)가 쿠버네티스 안에 Role/RoleBinding을 만들려면 설치 계정에 `container.roles.*`, `container.roleBindings.*`와 함께 `container.roles.escalate`, `container.roles.bind`가 필요합니다. 쿠버네티스는 자신이 가진 RBAC 권한만 새 Role에 담게 하는데, GCP IAM(`container.developer`)으로 받은 권한은 이 검사에 포함되지 않기 때문입니다(11/17 `helm upgrade`에서 `attempting to grant RBAC permissions not currently held`로 확인). 클러스터 전체 권한(`container.clusterRoles.*`)은 주지 않아 `container.admin`보다 좁지만, **프로젝트 IAM은 네임스페이스를 구분하지 못해서** escalate·bind가 `kube-system`을 포함한 **모든 네임스페이스**에 적용됩니다. 그래서 이론상 베스천 계정이 강한 Role을 만들어 자기에게 연결하면 클러스터 전체 권한으로 넓어질 수 있습니다. **배스천 사용자 모두가 이 위험을 가집니다**: `bastion.tf`의 `bastion_user`(`roles/iam.serviceAccountUser`)로 `bastion_users`에 적은 사람은 모두 배스천 서비스 계정을 쓰고, 11/26 #77로 사용자가 추가되어 지금은 2명 이상입니다. 방어선은 ① IAP·OS Login(구글 계정 인증, 팀원만 등록) ② `bastion_users`를 팀원으로만 유지하는 것입니다. 한계: 배스천에서 친 `kubectl`은 클러스터 감사 로그에 사람이 아니라 배스천 서비스 계정으로 남아, 누가 했는지는 개인 터미널 기록에만 남습니다. **회수 조건**(#95): 배스천 서비스 계정에 IAM 대신 쿠버네티스 RoleBinding으로 `airflow` 네임스페이스 권한만 주고, 그 상태에서 Airflow `helm upgrade`(`rbac.create: true`)가 escalate·bind 없이 성공하면 `bastion-rbac.tf`에서 두 권한을 뺍니다. 그 전에는 Helm이 Role을 다시 만들 때(차트 버전 변경, RBAC 설정 변경) 필요해서 유지합니다.
 - **Cloud SQL**은 허용 네트워크를 하나도 열지 않아 직접 접속이 안 되고, Auth Proxy(구글 계정 인증, 암호화)로만 접속합니다. 비공개 IP로 바꾸는 것은 후속 결정입니다.
 - **DB 비밀번호는 Terraform으로 만들지 않습니다.** 상태 파일에 평문으로 남기 때문입니다(아래 "DB 사용자 만들기").
 
@@ -65,19 +70,30 @@ kubectl get namespaces
 
 ## DB 사용자 만들기 (비밀번호는 코드에 쓰지 않음)
 ```bash
-gcloud sql users create newsapp --instance=news-rec-pg --prompt-for-password
+PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secrets versions add logging-api-db-password --data-file=- && gcloud sql users create logging_api --instance=news-rec-pg --password="$PW"; unset PW
 ```
-`--prompt-for-password` 옵션 지원 여부는 gcloud 버전에 따라 다릅니다(**[확인 필요]**). 비밀번호는 Secret Manager에 따로 보관합니다. 채팅과 레포에는 올리지 않습니다.
+gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 있습니다. 위 명령은 비밀번호를 화면에 출력하지 않고 Secret Manager에 먼저 저장한 뒤 같은 값으로 계정을 만듭니다. 비밀번호는 채팅과 레포에 올리지 않습니다.
+- Secret 껍데기는 Terraform(`logging-server-db.tf`)이 만들므로, 처음부터 다시 만들 때는 `terraform apply` 다음에 위 명령으로 **값만** 넣습니다. 11/17~18에 gcloud로 먼저 만든 3개는 11/30에 `terraform import`로 가져왔습니다.
+- 계정: `logging_api`, `logging_airflow`(시크릿 `logging-api-db-password`, `logging-airflow-db-password`). 권한(GRANT)은 서비스 담당자가 검증한 SQL로 부여합니다.
+- 접속: 클러스터 안에서 `cloud-sql-proxy.airflow.svc:5432`(Auth Proxy, `k8s/cloud-sql-proxy/`). NetworkPolicy로 `airflow` 네임스페이스에서만 들어올 수 있습니다.
+- `max_connections`는 g1-small에서 50입니다(2026-11-17 실측). 서비스별 연결 풀 크기를 합쳐 이 값을 넘지 않게 합니다.
 
 ## 비용과 끄는 법 (공식 가격 계산기로 확인 필요)
 - **노드(VM)는 켜져 있는 시간만큼 과금**됩니다. 노드가 0개이면 노드 요금이 없습니다. 한 구역(zonal) 클러스터의 관리비는 월 무료 혜택 대상으로 알려져 있습니다(**[확인 필요]**).
-- Cloud SQL(db-f1-micro)과 배스천(e2-micro)은 켜져 있는 동안 계속 과금됩니다. 배스천의 외부 IP는 **임시 IP**라서 VM을 중지하면 IP 요금도 나오지 않습니다(고정 IP는 중지해도 요금이 나오기 때문에 쓰지 않습니다).
+- Cloud SQL(db-g1-small)과 배스천(e2-micro)은 켜져 있는 동안 계속 과금됩니다. 배스천의 외부 IP는 **임시 IP**라서 VM을 중지하면 IP 요금도 나오지 않습니다(고정 IP는 중지해도 요금이 나오기 때문에 쓰지 않습니다).
 - **Cloud NAT** 요금은 세 가지입니다(공식 가격 문서 https://cloud.google.com/nat/pricing , 11/23 확인).
   - 게이트웨이: **NAT를 쓰는 VM 수**에 비례해 VM 1대당 시간당 $0.0014(32대에서 상한 $0.044). 외부 IP가 있는 배스천은 NAT를 쓰지 않으므로 세지 않습니다.
   - 데이터 처리: NAT를 지나는 데이터 1GiB당 $0.045(들어오고 나가는 양 모두). 인터넷 송신 요금은 따로 붙습니다.
   - 외부 IP: NAT가 쓰는 IP 1개당 시간당 $0.005.
   - 예: 고정 노드 2대 상시 + IP 1개면 시간당 약 $0.0078(한 달 약 $5.6)에 데이터 처리 요금이 더해집니다.
   - 노드가 0개이면 게이트웨이 요금과 데이터 처리 요금은 0입니다. 자동 할당(`AUTO_ONLY`) IP가 노드 0개일 때도 남아 과금되는지는 **[확인 필요]**입니다(`gcloud compute routers get-status news-rec-router --region asia-northeast3`로 확인). 비용을 확실히 0으로 하려면 NAT를 삭제합니다(아래 롤백 명령). 삭제하면 git sync와 외부 API 호출이 막힙니다.
+- **Cloud SQL 켜기·끄기와 사양 바꾸기**(PR #53 리뷰): 켜고 끄는 값(`activation_policy`)은 코드가 무시하고 `gcloud`로 바꿉니다.
+  - 끄기: `gcloud sql instances patch news-rec-pg --activation-policy=NEVER` (꺼 둔 동안 사양 요금은 없고 디스크·백업 요금만 남습니다)
+  - 켜기: `gcloud sql instances patch news-rec-pg --activation-policy=ALWAYS`
+  - **꺼 둔 상태에서 사양(`db_tier`)이나 `settings` 값을 바꾸고 `terraform apply`하면 400으로 실패합니다**("stopped and not started in the same operation", 11/17 18:23 실제 발생). Terraform은 켜는 값을 무시하므로 켜기를 함께 보내지 않기 때문입니다.
+  - 꺼 둔 상태에서 사양을 바꾸는 순서: ① `gcloud sql instances patch news-rec-pg --tier=<새 사양> --activation-policy=ALWAYS`(켜기와 변경을 한 번에) ② `variables-platform.tf`의 `db_tier`를 같은 값으로 고치고 `terraform plan -target=google_sql_database_instance.news`가 `No changes`인지 확인 ③ 다시 끌 거면 끄기 명령
+  - 사양을 바꾸면 인스턴스가 재시작되어 몇 분 동안 모든 서비스의 DB 연결이 끊깁니다.
+  - 요금: db-g1-small은 켜져 있는 동안 시간당 과금됩니다. 서울 리전 정확한 금액은 **[확인 필요]**(공식 가격 계산기, 결제 화면)입니다. 지금은 피드·로그 수집이 상시 쓰므로 켜 둡니다.
 - 배스천 중지: `gcloud compute instances stop news-rec-bastion --zone asia-northeast3-a`
 - **노드 켜기와 끄기**(고정 풀): 코드는 `node_count` 변경을 무시하므로 `gcloud`로 조정합니다. 상태(Airflow·MLflow 기록, 모델)는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 두는 것이 전제입니다.
   - 끄기: `gcloud container clusters resize news-rec-gke --node-pool fixed --num-nodes 0 --zone asia-northeast3-a`
@@ -94,6 +110,37 @@ gcloud sql users create newsapp --instance=news-rec-pg --prompt-for-password
 | `kubectl`이 시간 초과 | 내 컴퓨터가 아니라 **배스천 안에서** 실행하는지, `--internal-ip` 옵션을 붙였는지 확인 |
 | 파드가 `ImagePullBackOff` | 이미지가 `dockerhub-mirror`(또는 `news-rec`) 주소인지 확인. Docker Hub가 아닌 레지스트리의 이미지는 받지 못할 수 있음 |
 | 이미 같은 이름의 Cloud SQL이 있다 | 삭제된 인스턴스 이름은 일정 기간 다시 쓸 수 없습니다. `name_prefix`를 바꾸거나 기다립니다 |
+| `helm`에서 `attempting to grant RBAC permissions not currently held` | 설치 계정(베스천)이 새 Role에 담긴 권한을 RBAC로 갖지 않았다는 뜻입니다. `bastion-rbac.tf`의 `container.roles.escalate`·`bind`를 확인하세요(IAM 반영에 1~2분) |
+| `helm upgrade`에서 `updates to statefulset spec ... forbidden` | 디스크 크기 같은 바꿀 수 없는 값이 실행 중인 것과 다릅니다. 값 파일 대신 `--reuse-values --set <키>=<값>`으로 실제 설치된 값을 재사용합니다 |
+
+## 로깅 서버 Cloud Run (이슈 #58)
+
+`logging-server-run.tf`가 만드는 것: 공유 토큰 Secret `logging-api-token`(값 제외)과 읽기 권한 2개(`logging-server`, `news-feed-run`), 배포 계정 `logging-deploy`와 권한 4개(WIF, 이미지 쓰기, `logging-server` 계정 사용, 서비스 갱신), Cloud Run `logging-server`, 호출 권한(`news-feed-run`만).
+
+- **호출 인증**: 인그레스는 모든 경로 허용이지만 IAM 인증이 필요합니다. 호출 쪽은 Cloud Run ID 토큰(`X-Serverless-Authorization` 헤더)과 앱 공유 토큰(`Authorization: Bearer`)을 둘 다 보냅니다. ID 토큰의 audience는 출력 `logging_server_url`입니다.
+- **이미지**: 최초 이미지(`8bacd79` 태그)만 사람이 올리고, 이후는 frontend workflow(`logging-fastapi.yml`)가 커밋 SHA 태그로 갱신합니다. Terraform은 이미지 변경을 무시합니다(`ignore_changes`).
+- **인그레스를 모든 경로로 둔 이유**(PR #68 리뷰): 호출하는 `news-feed`는 VPC 연결이 `private-ranges-only`라, `*.run.app` 공개 주소로 가는 요청은 VPC가 아니라 인터넷으로 나갑니다. 그래서 `internal`로 바꾸면 `news-feed` 호출이 막힙니다. 대신 `allUsers` 호출 권한은 없고 `news-feed-run`만 `run.invoker`라, ID 토큰 없는 요청은 403입니다(11/23 확인). 내부 전용으로 좁히려면 `news-feed` 송신을 `all-traffic`으로 바꾸는 등 별도 검토가 필요합니다.
+- **토큰 교체 순서**: 두 서비스 모두 Secret `latest`를 **인스턴스가 시작할 때** 읽습니다. 새 버전을 추가해도 떠 있는 인스턴스는 옛 값을 씁니다. 앱이 토큰을 하나만 받으므로 ① `gcloud secrets versions add logging-api-token` ② `logging-server` 새 리비전 ③ 바로 이어 `news-feed` 새 리비전 순서로 진행하고, ②~③ 사이 짧은 동안은 로그 저장이 401로 실패할 수 있습니다. **롤백**(문제가 생기면): 두 서비스가 `latest`를 읽으므로 옛 버전을 다시 켜기만 해서는 돌아가지 않습니다(새 버전이 계속 `latest`). 옛 버전 **번호를 지정해** 같은 순서로 재배포합니다. ① 옛 번호 확인: `gcloud secrets versions list logging-api-token` ② `gcloud run services update logging-server --region asia-northeast3 --update-secrets=LOGGING_TOKEN=logging-api-token:<옛 번호>` ③ 바로 이어 `news-feed`도 같은 옵션(`LOGGING_TOKEN=logging-api-token:<옛 번호>`)으로 재배포 ④ 확인: `news-feed`에서 로그 저장 요청이 `logging-server`에 200으로 들어가는지(`logging-server` 요청 로그에 401이 없는지) 봅니다. 원인을 고친 뒤에는 두 서비스를 다시 `latest`로 돌립니다(`--update-secrets=LOGGING_TOKEN=logging-api-token:latest`). 그대로 두면 Terraform 코드(`version = "latest"`)와 달라집니다. 새 버전을 `disable`하는 방법은 쓰지 않습니다. `latest`가 꺼진 버전을 가리키면 새 인스턴스가 Secret을 읽지 못해 뜨지 않을 수 있습니다.
+- **frontend 저장소 변수**(logging-production 환경): `GCP_WORKLOAD_IDENTITY_PROVIDER`=`projects/<프로젝트 번호>/locations/global/workloadIdentityPools/github/providers/github`, `GCP_DEPLOY_SERVICE_ACCOUNT`=출력 `logging_deploy_service_account`, `LOGGING_IMAGE`=출력 `logging_server_image`, `GCP_PROJECT`, `RUN_REGION`.
+
+### 적용 순서 (WSL, `terraform/envs/dev`)
+
+**새 프로젝트에서 처음부터 만들 때**(계정 교체 등): Cloud SQL 인스턴스·`logging-api-database-url` Secret·`logging-server`의 `cloudsql.client`(PR #53) → 아래 1차 → Secret 값·최초 이미지 → 2차 순서입니다. 이 파일은 PR #53 리소스를 이름 문자열로 참조해서 Terraform이 순서를 알지 못합니다. #53 머지 뒤 리소스 참조로 바꾸는 일은 후속 이슈 #93으로 남겼습니다.
+
+Cloud Run 리비전은 Secret 값과 이미지가 있어야 뜨므로 두 번에 나눠 적용합니다. 이 state에는 머지 전 PR의 리소스가 있어 전체 plan을 쓰지 않고 `-target`만 씁니다.
+
+1. 1차(7개 추가): `terraform plan -out tfplan-58a -target=google_secret_manager_secret.logging_api_token -target=google_secret_manager_secret_iam_member.logging_token_server -target=google_secret_manager_secret_iam_member.logging_token_caller -target=google_service_account.logging_deploy -target=google_service_account_iam_member.logging_deploy_wif -target=google_artifact_registry_repository_iam_member.logging_deploy_writer -target=google_service_account_iam_member.logging_deploy_act_as` → `terraform apply tfplan-58a`
+2. Secret 값(48자 무작위, 화면에 남기지 않음): `openssl rand -base64 36 | tr -d '\n' | gcloud secrets versions add logging-api-token --data-file=-`
+3. 최초 이미지: frontend 커밋 `8bacd79`의 `services/logging-server`를 꺼내 빌드하고 `<logging_server_image>:8bacd79`로 push합니다(`gcloud auth configure-docker asia-northeast3-docker.pkg.dev` 먼저).
+4. 2차(3개 추가): `terraform plan -out tfplan-58b -target=google_cloud_run_v2_service.logging_server -target=google_cloud_run_v2_service_iam_member.logging_deploy_run -target=google_cloud_run_v2_service_iam_member.logging_invoker_news_feed` → `terraform apply tfplan-58b`
+5. 확인: `curl -H "X-Serverless-Authorization: Bearer $(gcloud auth print-identity-token)" "$(terraform output -raw logging_server_url)/health"`
+
+### 되돌리기
+
+위 두 묶음의 `-target`으로 `terraform destroy`(2차 먼저). Secret을 지우면 값도 사라지므로 다시 만들 때는 2번부터 반복합니다. 데이터는 Cloud SQL `behavior_logs`에 있어 서비스를 지워도 남습니다.
+
+## MLflow 기록 저장소 (임시 예외)
+위 설명의 "상태는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 둔다"는 전제에 **현재 MLflow 기록은 예외**입니다. 실험 기록과 모델 버전은 클러스터 디스크(PVC)의 SQLite 파일에 있어서 노드를 꺼도 남지만 PVC를 지우면 사라집니다. 롤백과 백업은 `k8s/mlflow/README.md`를 보세요. Cloud SQL로 옮기는 것은 후속 작업입니다.
 
 ## Feast registry와 BigQuery 권한 (이슈 #57)
 `feast-registry.tf`와 `storage.tf`의 수명 규칙이 만듭니다.
