@@ -52,6 +52,13 @@ spec:
               value: valkey.valkey.svc.cluster.local
             - name: MODEL_PATH
               value: gs://final-project-513508-model-artifacts/models/pctr/lgbm.txt
+            # MLflow 서비스용 모델(champion)을 읽는다(윤모 님 요청, 12/3 적용). 있으면 MODEL_PATH보다 우선한다(serving/model.py).
+            # train_pctr의 restart_inference_server는 이 값이 있어야 champion이 바뀔 때 재시작한다.
+            # 주소는 mlflow.yaml의 MLFLOW_SERVER_ALLOWED_HOSTS에 있는 서비스 이름 형태여야 403이 나지 않는다.
+            - name: MODEL_URI
+              value: models:/pctr@champion
+            - name: MLFLOW_TRACKING_URI
+              value: http://mlflow.mlflow.svc.cluster.local:5000
           # 첫 배포 실측 전 추정치. 노드(e2-standard-2) CPU가 매시 정각에 빠듯해 요청은 작게 둔다.
           resources:
             requests:
