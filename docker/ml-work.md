@@ -7,7 +7,7 @@ Airflow 이미지(`docker/airflow/Dockerfile`)와 같은 자리에 두어 이미
 | --- | --- | --- | --- |
 | `news-rec/feast-work` | `docker/feast-work/Dockerfile` | feast_materialize, load_raw, clean_events, build_feast_sources | `feast_work_image` |
 | `news-rec/embed-work` | `docker/embed-work/Dockerfile` | embed_articles | `embed_work_image` |
-| `news-rec/train-work` | `docker/train-work/Dockerfile` | train_pctr(매일 02:30 KST, worker Spot 노드) | `train_work_image` |
+| `news-rec/train-work` | `docker/train-work/Dockerfile` | train_pctr(매일 02:30 KST, worker 노드: 일반 VM, #96) | `train_work_image` |
 
 - 빌드 컨텍스트는 **data-ml-pipeline 저장소 루트**입니다(`pyproject.toml`, `uv.lock`, `features/`, `ingest/`, `transform/`, train-work는 `serving/`·`training/`도 씀).
 - 태그는 data-ml-pipeline **main 커밋 SHA 앞 7자리**입니다. 같은 태그를 덮어쓰지 않습니다.
