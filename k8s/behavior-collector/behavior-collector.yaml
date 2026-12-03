@@ -1,0 +1,38 @@
+# 관심사 독자 수집기 실행 환경 (이슈 #99). 베스천에서 `kubectl apply -f behavior-collector.yaml`로 올린다.
+# 수집기 이미지와 Job은 frontend scripts/logging-load/container(PR #75, 세호 님)가 기준이다.
+# Job은 이 파일에 넣지 않는다. 세호 님이 suspend=true로 만들고, 확인 조건을 다 본 뒤 직접 재개한다.
+# Secret 2개(behavior-collector-key, behavior-collector-simulator)는 값이 들어가므로 이 파일에 없다. README의 명령으로 만든다.
+#
+# Airflow(airflow 네임스페이스)와 분리한 이유:
+#   - 수집기는 Airflow 없이 독립 Job으로 돈다(이슈 #99, 12/2 합의).
+#   - airflow 네임스페이스에는 DB 접속 문자열 같은 Secret이 많다. 수집기와 섞지 않는다.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: behavior-collector
+---
+# 수집기 Pod의 신분. 게이트웨이 HTTPS만 부르므로 GCP 권한(Workload Identity annotation)과 쿠버네티스 API 토큰을 주지 않는다.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: behavior-collector
+  namespace: behavior-collector
+automountServiceAccountToken: false
+---
+# 독자 100명의 암호화된 상태(쿠키·행동 이력), 입력 파일, 실행 보고서를 두는 디스크.
+# 2Gi는 세호 님 제안값(이슈 #99). 실제 디스크는 요청한 크기로 만들어진다(news-output 11/23 실측).
+# ReadWriteOnce: 한 노드에서만 붙는다. 동시에 두 Pod가 쓰는 것은 이미지 안의 flock이 막는다(PR #75 entrypoint.sh).
+# Persistent Disk라서 flock이 동작한다(GCS FUSE는 안 됨).
+# standard-rwo의 기본 회수 정책은 Delete다. 처음 Bound된 뒤 README의 명령으로 PV를 Retain으로 바꾼다.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: behavior-collector-state
+  namespace: behavior-collector
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard-rwo
+  resources:
+    requests:
+      storage: 2Gi
