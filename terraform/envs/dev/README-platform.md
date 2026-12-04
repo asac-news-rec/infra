@@ -95,7 +95,8 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
   - 사양을 바꾸면 인스턴스가 재시작되어 몇 분 동안 모든 서비스의 DB 연결이 끊깁니다.
   - 요금: db-g1-small은 켜져 있는 동안 시간당 과금됩니다. 서울 리전 정확한 금액은 **[확인 필요]**(공식 가격 계산기, 결제 화면)입니다. 지금은 피드·로그 수집이 상시 쓰므로 켜 둡니다.
 - 배스천 중지: `gcloud compute instances stop news-rec-bastion --zone asia-northeast3-a`
-- **노드 켜기와 끄기**(고정 풀): 코드는 `node_count` 변경을 무시하므로 `gcloud`로 조정합니다. 상태(Airflow·MLflow 기록, 모델)는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 두는 것이 전제입니다.
+- **노드 켜기와 끄기**(고정 풀): 코드는 `node_count` 변경을 무시하므로 `gcloud`로 조정합니다. 상태(Airflow·MLflow 기록, 모델)는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 두는 것이 전제입니다. 예외: 관심사 수집기는 상태를 클러스터 안 디스크(PVC)에 둡니다(`k8s/behavior-collector/README.md`).
+  - 끄기 전에: 베스천에서 `kubectl -n behavior-collector get jobs`로 수집 Job이 돌고 있는지 확인합니다. 돌고 있으면 세호 님께 알리고 Job을 `suspend: true`로 멈춘 뒤 끕니다(노드가 없으면 수집이 알림 없이 멈춤).
   - 끄기: `gcloud container clusters resize news-rec-gke --node-pool fixed --num-nodes 0 --zone asia-northeast3-a`
   - 켜기: `gcloud container clusters resize news-rec-gke --node-pool fixed --num-nodes 2 --zone asia-northeast3-a`
   - 작업용 `worker` 풀은 자동으로 늘고 줄어서(0~`gke_worker_max_nodes`) 따로 조정하지 않습니다.

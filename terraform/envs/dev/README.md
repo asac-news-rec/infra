@@ -13,6 +13,7 @@
 | `bigquery.tf` | BigQuery 데이터셋 6개(`raw`, `clean`, `agg`, `feat`, `train`, `dev_yoonmo`)와 data-ml 사용자 권한(쿼리 실행·읽기 세션, 데이터셋별 편집, raw-logs 읽기, `simulator/` 쓰기) (이슈 #29) |
 | `ml-pipeline-access.tf` | 데이터 파이프라인 DAG용 권한(이슈 #73): `airflow` 계정에 행동 로그 버킷 읽기, BigQuery `raw`·`clean`·`feat` 편집, 임베딩 DB 읽기 계정 비밀번호 Secret `news-db-ml-reader-password`와 읽기 권한 |
 | `news-ranking.tf` | 뉴스 순위 집계 DAG용 DB 계정 비밀번호 Secret `news-db-ranker-password`와 `airflow` 계정의 읽기 권한(이슈 #89). 계정·표는 `sql/newsdb/V6__news_rankings.sql` |
+| `behavior-collector.tf` | 관심사 수집기용 Secret `behavior-collector-state-key`, 세호 님 계정의 Secret 2개 값 넣기(`secretVersionAdder`), 게이트웨이 `news-feed-run`의 토큰 읽기(12/3 gcloud 적용분 기록). 쿠버네티스 쪽은 `k8s/behavior-collector/` (이슈 #99) |
 
 만들지 않는 것: GKE, Cloud SQL, 배스천(다음 PR), 기사 이미지 버킷(태원 님과 협의 후), Cloud Run 배포 권한과 GitHub 인증(후속 PR).
 

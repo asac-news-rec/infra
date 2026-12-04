@@ -8,5 +8,7 @@ project_id = "your-gcp-project-id"
 
 # feast apply를 로컬에서 실행하는 구글 계정(Feast registry 쓰기). 코드에 적지 않는다.
 # feast_registry_users = ["<구글-계정>"]
+# 관심사 수집기 Secret 2개에 값을 넣는 구글 계정(세호 님, 이슈 #99). 필수, 빈 목록 불가. 비우면 이미 준 권한이 삭제된다.
+# behavior_collector_secret_writers = ["<구글-계정>"]
 # 추론 서버 이미지·모델 파일(models/pctr/)을 올리는 구글 계정. 필수, 빈 목록 불가. 비우면 이미 준 권한이 삭제된다.
 # inference_model_uploaders = ["<구글-계정>"]
