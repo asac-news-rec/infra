@@ -13,7 +13,7 @@
 | `bastion.tf` | 서비스 계정, VM(임시 외부 IP), 권한들 | 팀원이 GKE에 들어가는 통로(작은 VM 1대) |
 | `bastion-rbac.tf` | 사용자 지정 역할 1개, 베스천 서비스 계정에 연결 | 베스천이 Helm 차트가 만드는 쿠버네티스 권한 규칙(Role, RoleBinding)을 만들 수 있게 함 (이슈 #43) |
 | `gke.tf` | GKE Standard 클러스터 1개(비공개, 한 구역) | Valkey, MLflow, 추론 서버(필요하면 Airflow)가 올라갈 곳. 관리 주소에 공개 IP가 없고 배스천에서만 접속 |
-| `gke-nodepools.tf` | 노드 풀 2개(`fixed`, `worker`), 노드용 서비스 계정과 권한 | `fixed`는 항상 떠 있어야 하는 것, `worker`는 작업용(Spot, 일이 없으면 0개) |
+| `gke-nodepools.tf` | 노드 풀 2개(`fixed`, `worker`), 노드용 서비스 계정과 권한 | `fixed`는 항상 떠 있어야 하는 것, `worker`는 작업용(일반 VM, 일이 없으면 0개. 지금은 매일 학습만 씀. 학습은 중간에 회수되면 안 되는 단계가 있어 12/2 Spot에서 일반으로 바꿈, 이슈 #96) |
 | `registry.tf` | (추가) `dockerhub-mirror` 저장소 | 비공개 노드가 인터넷 없이 Docker Hub 이미지를 받는 복사본 |
 | `cloudsql.tf` | Cloud SQL 인스턴스 + DB `newsdb` | 뉴스 DB. g1-small(공유 코어), 삭제 방지, 매일 백업 |
 | `cloudsql-databases.tf` | DB `behavior_logs`, `airflow`, `mlflow` | 같은 인스턴스 안에서 서비스별 DB 분리(멘토 11/5). 계정은 Terraform 밖에서 생성. 모든 DB(`newsdb` 포함)는 `deletion_policy = "ABANDON"`이라 코드에서 지워도 실제 DB는 남음 |

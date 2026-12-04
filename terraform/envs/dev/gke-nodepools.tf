@@ -109,8 +109,9 @@ resource "google_container_node_pool" "worker" {
     oauth_scopes = ["https://www.googleapis.com/auth/cloud-platform"]
     labels       = merge(local.labels, { pool = "worker" })
 
-    # Spot VM: 가격이 낮은 대신 GCP가 언제든 회수할 수 있다. 다시 시도해도 되는 작업에만 쓴다.
-    spot = true
+    # 일반 VM(Spot 아님, 이슈 #96). 이 풀은 매일 학습(train_pctr)만 쓴다. 학습은 서비스용 모델 표시를 옮기는 단계가 있어
+    # 중간에 회수되면 다시 켜기가 빠질 수 있다(12/1 멘토링). 학습할 때만 노드가 떠서 Spot과의 비용 차이는 월 1달러 안팎(추정).
+    spot = false
 
     # 이 풀에는 "worker" 표시를 한 파드만 올라간다(고정 서비스가 섞여 올라오지 않게).
     taint {

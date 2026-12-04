@@ -1,5 +1,5 @@
 # 모델 학습 작업 이미지 (이슈 #79).
-# Airflow가 KubernetesPodOperator로 이 이미지의 Pod를 worker(Spot) 노드에 띄워 train_pctr DAG를 실행한다.
+# Airflow가 KubernetesPodOperator로 이 이미지의 Pod를 worker 노드(일반 VM, #96)에 띄워 train_pctr DAG를 실행한다.
 #   train_pctr → python /app/training/build_training_set.py && python /app/training/train_lgbm.py
 # 학습 코드는 추론 서버와 같은 입력 행렬(serving/matrix.py)을 쓰고, Feast 정의(features/)와
 # Feast 원천 표 규칙(transform/)도 읽으므로 네 폴더를 함께 넣는다.
