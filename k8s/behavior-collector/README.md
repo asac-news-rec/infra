@@ -8,7 +8,7 @@
 |---|---|---|
 | 수집기 이미지 빌드·등록, digest 공유 | 주현 | Artifact Registry `news-rec/behavior-collector` |
 | Secret Manager 껍데기, 값 넣기 권한, 게이트웨이 읽기 권한 | 주현 | `terraform/envs/dev/behavior-collector.tf` |
-| Secret 값 넣기 | 세호 님 | Secret Manager (값을 다른 사람이 보지 않음) |
+| Secret 값 넣기 | 세호 님 | Secret Manager (값을 넣는 권한은 세호 님만. 클러스터에 복사한 뒤에는 베스천 사용자 전원이 읽을 수 있음, 아래 「클러스터 접속」) |
 | Namespace, ServiceAccount, PVC | 주현 | `behavior-collector.yaml` |
 | 쿠버네티스 Secret 2개 (값을 화면에 띄우지 않고 옮김) | 주현 | 아래 4번 명령 |
 | 상태 이전, Job 생성·재개, 결과 확인 | 세호 님 | 베스천 + `state-copy-pod.yaml` |
@@ -17,13 +17,15 @@ Job 파일은 이 저장소에 두지 않습니다. frontend `collection-job.exa
 
 ## 정한 값
 
-- namespace `behavior-collector`: Airflow와 분리합니다. 독립 Job으로 돌고(12/2 합의), `airflow` namespace의 DB 접속 Secret과 섞지 않기 위해서입니다.
+- namespace `behavior-collector`: Airflow와 분리합니다. 독립 Job으로 돌고(12/2 합의), 수집기 Pod가 `airflow` namespace의 DB 접속 Secret을 마운트할 수 없게 하기 위해서입니다. namespace로 줄어드는 것은 **Pod 쪽** 범위입니다. 사람의 접근 범위는 줄지 않습니다(아래 「클러스터 접속」).
 - ServiceAccount `behavior-collector`: GCP 권한 없음, 쿠버네티스 API 토큰 자동 탑재 없음. 수집기는 게이트웨이 HTTPS만 부릅니다.
 - PVC `behavior-collector-state`: 2Gi, `ReadWriteOnce`, `standard-rwo`(Persistent Disk). 이미지의 flock이 POSIX 디스크를 요구해서 GCS FUSE는 쓰지 않습니다.
 - 쿠버네티스 Secret 이름과 키는 frontend Job 예시와 맞췄습니다: `behavior-collector-key`(`state.key`), `behavior-collector-simulator`(`token`).
 - 노드: Job에 nodeSelector가 없으면 **고정 노드(fixed)**에 올라갑니다. worker 풀은 taint가 있어 올라가지 않습니다. 요청 CPU 250m, 메모리 512Mi.
+  - **고정 풀을 0대로 줄이면 수집이 알림 없이 멈춥니다**(`README-platform.md` 「노드 켜기와 끄기」). 줄이기 전에 세호 님께 알리고 Job을 `suspend: true`로 멈춥니다. 상태 디스크(PVC)는 노드와 상관없이 남으므로, 노드를 다시 켠 뒤 Job을 재개하면 같은 독자로 이어집니다.
 - 나가는 길: 노드가 비공개라 Cloud NAT로 게이트웨이(Cloud Run 공개 주소)에 나갑니다. NAT는 서브넷의 모든 대역(Pod 포함)을 대상으로 합니다(`nat.tf`).
 - 클러스터 접속: 베스천만 됩니다. 베스천에서 친 `kubectl`은 베스천 서비스 계정(`container.developer`)으로 돌아서, Job 생성·로그 조회 권한이 따로 필요 없습니다. 그래서 사람별 쿠버네티스 권한(RBAC)은 만들지 않았습니다. 베스천 접속은 `bastion_users`에 등록된 사람만 됩니다.
+  - **Secret을 읽을 수 있는 사람**: 같은 이유로 `bastion_users` 전원이 `kubectl get secret`으로 쿠버네티스 Secret 2개(상태 키, 토큰)의 값을 읽을 수 있습니다. Secret Manager 쪽은 값 넣기(`secretVersionAdder`)가 세호 님, 읽기는 게이트웨이 서비스 계정(토큰만)과 4번 명령을 실행하는 인프라 담당(`secretAccessor` 또는 Owner)입니다. 지금 팀 규모에서는 이 범위로 운영하고, 사람별로 나누려면 베스천 RBAC 후속(#95)에서 다룹니다.
 
 ## 적용 순서
 
@@ -50,6 +52,12 @@ terraform plan -target=google_secret_manager_secret.behavior_collector_state_key
 ```
 
 기대: 추가 4개(Secret 1, 권한 3), 변경·삭제 0.
+
+기대와 같으면 같은 `-target`으로 적용합니다(12/3 17:07 적용 완료).
+
+```bash
+terraform apply -target=google_secret_manager_secret.behavior_collector_state_key -target=google_secret_manager_secret_iam_member.behavior_collector_state_key_writer -target=google_secret_manager_secret_iam_member.behavior_collector_token_writer -target=google_secret_manager_secret_iam_member.behavior_collector_token_gateway
+```
 
 ### 3. Secret 값 넣기 [세호 님]
 
