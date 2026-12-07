@@ -9,9 +9,25 @@ GKE 클러스터 안에서 쓰는 캐시용 Valkey를 공식 Helm 차트로 설�
 | 차트 | `valkey/valkey` 0.12.1(앱 9.1.3), 저장소 `https://valkey.io/valkey-helm/` |
 | 위치 | 클러스터 `news-rec-gke`, 네임스페이스 `valkey`, 릴리스 이름 `valkey` |
 | 형태 | 단독(standalone) 1개, Deployment |
+| 클러스터 | 비공개 Standard 클러스터(11/16 재구성). 11/5 첫 설치는 Autopilot이었다 |
+| 접속 주소 | `valkey.valkey.svc.cluster.local:6379` (다른 네임스페이스에서는 이 전체 이름을 쓴다. `valkey`만 쓰면 `valkey` 네임스페이스 안에서만 찾아진다) |
 | 디스크 | 없음(`dataStorage.enabled: false`). 파드가 재시작되면 데이터가 사라진다 |
-| 인증 | 없음(`auth.enabled: false`). ClusterIP라 클러스터 안에서만 접근한다 |
-| 리소스 | CPU 250m, 메모리 512Mi (Autopilot은 요청한 만큼 과금) |
+| 인증 | 없음(`auth.enabled: false`). ClusterIP라 클러스터 밖에서는 접근할 수 없지만, 클러스터 안의 모든 파드는 접근할 수 있다 |
+| 리소스 | CPU 250m, 메모리 512Mi |
+| 비용 | Standard 클러스터는 파드 요청량이 아니라 노드(VM) 단위로 과금된다. Valkey는 기존 노드에 들어가 있어 Valkey 때문에 늘어나는 비용은 없다(노드가 부족해 노드를 늘리면 그 노드 비용이 생긴다) |
+
+## 현재 운영 값과 주의 (2026-12-06 확인)
+
+`values.yaml`과 지금 클러스터에 적용된 값이 다르다. 이슈 #104(클러스터 모드 전환) 전까지 이 파일로 운영 릴리스를 업그레이드하지 않는다.
+
+| 항목 | 운영 중(`helm get values`, `CONFIG GET`) | `values.yaml` |
+|---|---|---|
+| `maxmemory` | `0`(상한 없음) | `400mb` |
+| `maxmemory-policy` | `noeviction`(가득 차면 쓰기 거부) | `volatile-ttl`(TTL 있는 키부터 삭제) |
+
+- 이 값을 반영하려고 `helm upgrade`를 하면 단독 파드가 재시작되고, 디스크가 없어 Feast 피처가 모두 사라진다.
+- `values.yaml`의 값은 이슈 #104에서 새 클러스터를 설치할 때 적용한다.
+- 노드 교체(GKE 자동 업그레이드 등)로 파드가 옮겨져도 같은 일이 생긴다. 12/6에 실제로 일어났다(키 28,216개 → 517개).
 
 값 이름 주의: 이 차트 버전(0.12.1)에서 단독 구성의 디스크 설정은 `dataStorage`이다. `persistence`는 복제(replica) 전용(`replica.persistence`)이라서 단독 구성에 적으면 오류 없이 무시된다.
 
@@ -21,12 +37,12 @@ GKE 클러스터 안에서 쓰는 캐시용 Valkey를 공식 Helm 차트로 설�
 
 ```bash
 # 레포(WSL)에서 values 파일을 배스천으로 복사
-gcloud compute scp helm/valkey/values.yaml news-rec-bastion:~/values.yaml --zone asia-northeast3-a --tunnel-through-iap --project final-project-513508
+gcloud compute scp helm/valkey/values.yaml news-rec-bastion:~/values.yaml --zone <존> --tunnel-through-iap --project <프로젝트-ID>
 
-# 배스천에서 helm 설치(홈 디렉터리)
-curl -fsSL -o get_helm.sh https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+# 배스천에서 helm 설치(홈 디렉터리). 스크립트와 helm 버전을 태그로 고정한다.
+curl -fsSL -o get_helm.sh https://raw.githubusercontent.com/helm/helm/v3.22.1/scripts/get-helm-3
 mkdir -p ~/bin
-USE_SUDO=false HELM_INSTALL_DIR=$HOME/bin bash get_helm.sh
+USE_SUDO=false HELM_INSTALL_DIR=$HOME/bin DESIRED_VERSION=v3.22.1 bash get_helm.sh
 export PATH=$HOME/bin:$PATH
 
 # 차트 저장소 추가와 설치
@@ -37,7 +53,7 @@ helm install valkey valkey/valkey --version 0.12.1 -n valkey --create-namespace 
 
 설치 전에 `helm show values valkey/valkey --version 0.12.1`로 키 이름을 확인한다. Helm은 모르는 키를 오류 없이 무시하므로, 설치 후 `helm get values valkey -n valkey`로 적용된 값도 확인한다.
 
-## 확인 결과 (2026-11-05)
+## 확인 결과 (2026-11-05, 당시 Autopilot 클러스터)
 
 | 확인 | 결과 |
 |---|---|
@@ -52,18 +68,36 @@ helm install valkey valkey/valkey --version 0.12.1 -n valkey --create-namespace 
 
 ## 한계와 후속 작업
 
-- 디스크가 없어서 파드가 재시작되면 데이터가 사라진다. 재시작하면 안 되는 데이터를 넣을 계획이면 `dataStorage`를 켜야 한다.
-- 인증이 없고 ClusterIP라서 클러스터 안의 다른 파드는 접근할 수 있다. 네트워크 정책과 인증은 후속 작업이다.
-- 월 비용은 공식 가격 계산기로 확인하지 않았다.
+- 단독 파드 1개이고 PDB(중단 허용 개수 설정)가 없다. 파드 재시작·노드 교체 때 데이터가 사라지는 것은 예외가 아니라 예상되는 동작이다. 해결은 이슈 #104(클러스터 모드: primary 3개 + replica)에서 한다.
+- 비어 있는 동안 추론 서버는 인기순 fallback으로 대체한다(11/16 확인). 다시 채우는 방법은 아래 "재시작한 뒤 다시 채우기".
+- 인증과 네트워크 정책(NetworkPolicy)이 없어 클러스터 안의 모든 파드가 `FLUSHALL`, `CONFIG SET`까지 할 수 있다. 이슈 #104에서 새 클러스터를 설치할 때 인증과 NetworkPolicy를 함께 다룬다.
 - 차트 버전을 올릴 때는 `helm show values`로 키가 바뀌었는지 확인한다.
 
 ## 바꾸기와 삭제
 
-values를 고친 뒤 반영한다(이번에 실행해 보지는 않았다).
+주의: 지금은 실행하지 않는다(위 "현재 운영 값과 주의"). 이슈 #104 이후 values를 바꿀 때의 절차다.
 
 ```bash
+# 1) 레포(WSL)에서 수정한 values를 배스천으로 다시 복사한다. 빠뜨리면 레포와 클러스터 값이 어긋난다
+gcloud compute scp helm/valkey/values.yaml news-rec-bastion:~/values.yaml --zone <존> --tunnel-through-iap --project <프로젝트-ID>
+
+# 2) 배스천에서 반영한다(단독 구성이면 파드가 재시작되어 데이터가 사라진다)
 helm upgrade valkey valkey/valkey --version 0.12.1 -n valkey -f ~/values.yaml
+
+# 3) 적용된 값이 레포의 values.yaml과 같은지 확인한다
+helm get values valkey -n valkey
+
+# 되돌리기
+helm rollback valkey -n valkey
 ```
+
+레포 값과 클러스터 값이 같은지는 지금은 사람이 2)·3) 단계를 지켜서 맞춘다(Argo CD 같은 자동 동기화는 아직 없다).
+
+## 재시작한 뒤 다시 채우기
+
+1. 키 수 확인: `kubectl exec -n valkey deploy/valkey -- valkey-cli dbsize`
+2. Airflow에서 Feast 전체 materialize를 실행한다(Variable `feast_full_materialize=true` → 완료 후 `false`로 되돌림).
+3. 다시 키 수를 확인한다(12/7 기준 약 28,216개).
 
 삭제는 배스천에서 한다(차트 안내문의 명령).
 
