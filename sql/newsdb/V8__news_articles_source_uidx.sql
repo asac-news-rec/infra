@@ -12,6 +12,9 @@
 --   확인: SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indexrelid = 'public.news_articles_source_identity_uidx'::regclass;
 --   지우기: DROP INDEX CONCURRENTLY IF EXISTS public.news_articles_source_identity_uidx;
 --
+-- 수집 DAG(collect_naver_news_postgres)는 V7 → V8(위 확인 쿼리에서 indisvalid = t) → V9까지 끝난 뒤에만 켠다.
+-- 수집기의 기사 INSERT가 ON CONFLICT (source, source_publisher_id, source_article_id)를 쓰므로, 이 인덱스가 없으면 INSERT가 오류로 실패한다.
+--
 -- 롤백(postgres로, psql -1 없이): DROP INDEX CONCURRENTLY IF EXISTS public.news_articles_source_identity_uidx;
 
 -- 태원 님이 #107에 준 002_source_index.sql 그대로.
