@@ -31,17 +31,27 @@ Job 파일은 이 저장소에 두지 않습니다. frontend `collection-job.exa
 
 ### 1. 이미지 빌드·등록 [WSL]
 
-frontend main의 PR #75 머지 커밋 `29a8687`로 빌드합니다. build context는 frontend 루트입니다.
+frontend main의 PR #87 머지 커밋 `85b422e`로 빌드합니다. build context는 frontend 루트입니다.
+
+PR #87은 수집기에 재시도와 외부 API 계측(지표)을 더한 변경입니다. PR #75(`29a8687`)와 비교하면 `collect.k6.js`, `collection-observability.mjs` 2개만 바뀌었고 Dockerfile·`entrypoint.sh`는 그대로입니다(12/8 `git diff --stat 29a8687 85b422e` 확인).
 
 ```bash
-git clone https://github.com/asac-news-rec/frontend.git ~/build-collector && cd ~/build-collector && git checkout --detach 29a8687
+git clone https://github.com/asac-news-rec/frontend.git ~/build-collector-85b422e && cd ~/build-collector-85b422e && git checkout --detach 85b422e17b8918e3f5338678b616f6e43ab09939
 ```
 
 ```bash
-docker build -f scripts/logging-load/container/Dockerfile -t asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/behavior-collector:29a8687 . && docker push asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/behavior-collector:29a8687 && docker inspect --format '{{index .RepoDigests 0}}' asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/behavior-collector:29a8687
+docker build -f scripts/logging-load/container/Dockerfile -t asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/behavior-collector:85b422e . && docker push asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/behavior-collector:85b422e && docker inspect --format '{{index .RepoDigests 0}}' asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/behavior-collector:85b422e
 ```
 
 마지막 줄의 `...behavior-collector@sha256:...`가 Job과 상태 이전 Pod에 넣을 주소입니다. 태그는 덮어쓸 수 있어서 digest로 고정합니다.
+
+현재 이미지(12/7 빌드·등록, 같은 날 세호 님께 공유):
+
+```text
+asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/behavior-collector@sha256:4086d7ac393e44cdb0b26f8d5af52c92305eab336db6f66e62c3fdffa9bd2a60
+```
+
+빌드 로그의 `exporting manifest list`, push 로그의 `85b422e: digest:`, 위 `docker inspect` 출력이 모두 같은 `sha256:4086d7ac…`인 것을 확인했습니다. 이전 이미지는 `29a8687` 태그가 붙어 있어 남습니다. 저장소 정리 규칙은 태그 없는 이미지만 7일 뒤 지웁니다(`terraform/envs/dev/registry.tf`의 `delete-old-untagged`). 되돌릴 때는 Job의 이미지를 `behavior-collector:29a8687`의 digest로 바꾸면 됩니다.
 
 ### 2. Terraform [WSL, `~/infra/terraform/envs/dev`]
 
