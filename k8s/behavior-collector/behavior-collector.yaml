@@ -1,5 +1,6 @@
 # 관심사 독자 수집기 실행 환경 (이슈 #99). 베스천에서 `kubectl apply -f behavior-collector.yaml`로 올린다.
-# 수집기 이미지와 Job은 frontend scripts/logging-load/container(PR #75, 세호 님)가 기준이다.
+# 수집기 이미지와 Job은 frontend scripts/logging-load/container(PR #75에서 만듦, 세호 님)가 기준이다.
+# 지금 쓰는 이미지는 PR #87 머지 커밋 85b422e로 빌드했다(digest는 README 「1. 이미지 빌드·등록」).
 # Job은 이 파일에 넣지 않는다. 세호 님이 suspend=true로 만들고, 확인 조건을 다 본 뒤 직접 재개한다.
 # Secret 2개(behavior-collector-key, behavior-collector-simulator)는 값이 들어가므로 이 파일에 없다. README의 명령으로 만든다.
 #
