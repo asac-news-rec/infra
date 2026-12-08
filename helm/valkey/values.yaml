@@ -11,10 +11,19 @@ resources:
     cpu: 250m
     memory: 512Mi
 
-# 캐시 용도라서 디스크를 쓰지 않는다(재시작하면 데이터가 사라진다).
+# 디스크에 저장해 Pod가 재시작·노드 이동해도 피처가 남게 한다(이슈 #113).
+# 12/6 노드 자동 업그레이드로 메모리에만 있던 피처가 비었다(키 28,216 → 517).
 # 단독 구성의 저장소 키는 dataStorage이다(persistence는 replica 전용).
+# requestedSize가 비어 있으면 차트가 PVC를 만들지 않는다(templates/pvc.yaml 조건).
 dataStorage:
-  enabled: false
+  enabled: true
+  requestedSize: 1Gi
+  className: standard-rwo
+
+# 디스크(ReadWriteOnce)는 한 노드에만 붙고, 같은 AOF 파일에 두 Pod가 동시에 쓰면 안 된다.
+# 기본값 RollingUpdate는 새 Pod를 먼저 띄우므로, 옛 Pod를 먼저 끄는 Recreate로 바꾼다.
+# 대가: 교체하는 동안(수십 초) Valkey 접속이 끊긴다.
+deploymentStrategy: Recreate
 
 # 클러스터 안(ClusterIP)에서만 접근한다. 인증은 후속 작업에서 켠다.
 # 켤 때는 default 사용자를 aclUsers 또는 aclConfig에 정의해야 한다.
@@ -23,7 +32,9 @@ auth:
 
 # 메모리 상한(11/27). 추천 목록(rec:list:*, 30분 TTL)이 쌓여도 피처가 밀려나지 않게 한다.
 # volatile-ttl은 TTL이 있는 키만 지운다. Feast 키는 TTL이 없어서(key_ttl_seconds 미설정) 남는다.
-# 이 값을 바꿔 helm upgrade 하면 Pod가 재시작돼 피처가 비므로, 전체 materialize와 같이 적용한다.
+# appendonly: 쓰기 명령을 디스크(/data)의 AOF 파일에 이어 적고, 재시작하면 다시 읽어 복구한다(이슈 #113).
+# 디스크를 처음 켜는 업그레이드 때는 기존 메모리 데이터가 없는 채로 시작하므로 전체 materialize를 한 번 한다.
 valkeyConfig: |
   maxmemory 400mb
   maxmemory-policy volatile-ttl
+  appendonly yes
