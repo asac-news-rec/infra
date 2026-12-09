@@ -46,10 +46,54 @@ scheduler:
     annotations:
       # Workload Identity: 이 쿠버네티스 서비스 계정이 GCP 서비스 계정 airflow로 GCS에 접근한다(이슈 #37).
       iam.gke.io/gcp-service-account: airflow@final-project-513508.iam.gserviceaccount.com
+  # 스케줄러 안정화(이슈 #115). 12/8 CPU 경쟁으로 `airflow jobs check` 점검이 20초를 넘겨 재시작이 반복됐고,
+  # LocalExecutor라 재시작 때 실행 중인 작업도 함께 끊겼다.
+  # requests는 12/9 실측(`kubectl top pods --containers`: scheduler 382m·1394Mi)에 맞춘다. requests가 없으면(BestEffort)
+  # 쿠버네티스가 이 파드를 0으로 보고 이미 바쁜 노드에 몰아 두며, CPU가 모자랄 때 가장 먼저 밀린다.
+  # limits는 메모리만 둔다(CPU limit은 스로틀링으로 점검을 다시 늦출 수 있다).
+  resources:
+    requests:
+      cpu: "400m"
+      memory: "1536Mi"
+    limits:
+      memory: "3Gi"
+  # 점검을 CLI(파이썬 기동 약 11초)에서 스케줄러 내장 HTTP 점검(아래 config.scheduler)으로 바꾼다.
+  livenessProbe:
+    timeoutSeconds: 5
+    periodSeconds: 30
+    failureThreshold: 5
+    command:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --max-time
+      - "3"
+      - http://127.0.0.1:8974/health
+  # 시작 직후 DAG 로딩이 느려도 최대 300초(10초 x 30회)까지 기다린다.
+  startupProbe:
+    timeoutSeconds: 5
+    periodSeconds: 10
+    failureThreshold: 30
+    command:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --max-time
+      - "3"
+      - http://127.0.0.1:8974/health
 triggerer:
   serviceAccount:
     annotations:
       iam.gke.io/gcp-service-account: airflow@final-project-513508.iam.gserviceaccount.com
+  # 상주 Airflow 부품도 실측에 맞춰 예약한다(이슈 #115, 12/9 실측 36~292m·307Mi).
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "512Mi"
+    limits:
+      memory: "1Gi"
   persistence:
     size: 5Gi
 
@@ -58,10 +102,29 @@ config:
   logging:
     remote_logging: "True"
     remote_base_log_folder: "gs://final-project-513508-airflow-logs/logs"
+  # 위 scheduler 점검이 부르는 내장 HTTP 점검 서버(이슈 #115). 파드 안 127.0.0.1에서만 부르고 Service로 열지 않는다.
+  scheduler:
+    enable_health_check: "True"
+    scheduler_health_check_server_port: "8974"
 apiServer:
   serviceAccount:
     annotations:
       iam.gke.io/gcp-service-account: airflow@final-project-513508.iam.gserviceaccount.com
+  # 이슈 #115, 12/9 실측 12~39m·353Mi.
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "512Mi"
+    limits:
+      memory: "1Gi"
+# DAG 파일을 읽는 부품. 이슈 #115, 12/9 실측 158~352m·390Mi(재시작 45회/3일).
+dagProcessor:
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "512Mi"
+    limits:
+      memory: "1Gi"
 
 # 로깅 내보내기 DAG가 쓰는 DB 접속 문자열을 Secret에서 환경 변수로 주입한다(이슈 #37, #52). 모든 Airflow 컨테이너에 들어간다.
 # 실제로 쓰는 것은 scheduler뿐이다. 알고 쓰는 위험이며 이유와 후속은 README "알고 쓰는 위험".
