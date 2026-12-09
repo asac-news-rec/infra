@@ -156,15 +156,17 @@ helm -n airflow uninstall airflow
   - 예약(requests) 합계는 반대로 3qku 71%, olb1 98%였습니다(`kubectl describe nodes`는 이름순으로 출력). 예약과 실제 사용이 어긋나 있어 쿠버네티스가 바쁜 노드를 한가하다고 판단합니다.
 - 해결(두 저장소, 순서 중요):
   1. **data-ml-pipeline**: 매시 작업 파드를 worker 풀로 보냅니다(`node_selector={"pool": "worker"}`와 `workload=worker` toleration, train_pctr와 같은 방식). worker 풀은 원래 작업용으로 만든 자동 증감 풀(0~2대)입니다(`terraform/envs/dev/gke-nodepools.tf`).
-  2. **이 저장소(values.yaml)**: 상주 Airflow 부품 4개에 실측 기반 requests(합계 CPU 750m·메모리 3Gi)와 메모리 limit을 주고, 스케줄러 점검을 내장 HTTP 점검(`127.0.0.1:8974/health`, `config.scheduler.enable_health_check`)으로 바꿉니다. 점검 포트는 파드 안에서만 부르고 Service·Ingress로 열지 않습니다.
+  2. **이 저장소(values.yaml)**: 상주 Airflow 부품 4개에 실측 기반 requests(합계 CPU 750m·메모리 3Gi)와 메모리 limit을 주고, 스케줄러 점검을 내장 HTTP 점검(`127.0.0.1:8974/health`, `config.scheduler.enable_health_check`)으로 바꿉니다. 점검 서버는 `127.0.0.1`에서만 받고(`scheduler_health_check_server_host`) Service·Ingress로 열지 않습니다. dag-processor·triggerer는 차트 기본 CLI 점검을 유지하되 제한을 20초 → 30초로 늘립니다.
   - 순서: 1을 먼저 적용해 고정 노드의 배치 작업 예약(최대 약 CPU 1.5코어·메모리 5Gi)을 비운 뒤 2를 적용합니다. 2만 먼저 올리면 고정 노드 CPU 예약 여유(12/9 약 600m)가 750m보다 작아 Airflow 파드가 Pending이 될 수 있습니다.
   - 태원 님 초안(scheduler 500m·2Gi만)은 쓰지 않았습니다. 12/9 기준 CPU 500m은 한 노드에만, 메모리 2Gi는 다른 노드에만 들어가 함께 받아 줄 노드가 없었고, 다른 부품(dag-processor·triggerer)의 재시작도 남습니다.
 - 적용 순서(베스천):
   1. 백업: `helm get values airflow -n airflow > ~/airflow-values-before-115.yaml`, `helm history airflow -n airflow`(직전 REVISION 기록), `airflow dags list` 결과 저장(활성 DAG 목록).
+  1-1. 값 비교: 지금까지는 `--reuse-values --set`으로 적용했고 이번에는 `-f values.yaml`로 덮어씁니다. 설치본에만 있는 값이 조용히 사라지지 않게 `diff <(yq -P 'sort_keys(..)' ~/airflow-values-before-115.yaml) <(yq -P 'sort_keys(..)' helm/airflow/values.yaml)`로 이번에 바꾼 키(resources, probe, `config.scheduler`)만 다른지 확인합니다. `yq`가 없으면 `helm upgrade ... --dry-run` 렌더링을 비교합니다.
   2. 여유 확인: data-ml-pipeline 변경 후 `kubectl describe nodes | grep -A8 "Allocated resources"`에서 두 노드 CPU 예약 여유 합계가 750m 이상이고, scheduler(400m·1.5Gi)가 들어갈 노드가 있는지 확인합니다.
   3. 활성 DAG 일시정지 → 실행·대기 중 작업 종료 확인. 정시와 02:30(학습)을 피합니다. 내보내기 DAG(5분 주기)도 멈춥니다.
   4. `helm upgrade airflow apache-airflow/airflow --version 1.22.0 -n airflow -f helm/airflow/values.yaml --timeout 10m`(저장소 값 파일 기준).
   5. 확인: `kubectl get pods -n airflow -o wide`에서 네 부품 Running·Ready이고 두 노드에 나뉘었는지, `kubectl describe pod airflow-scheduler-0 -n airflow`에 probe 실패 이벤트가 없고 QoS가 `Burstable`인지.
+  5-1. 메모리 확인: `kubectl describe pod airflow-scheduler-0 -n airflow`의 `Last State: Terminated` / `Reason: OOMKilled`가 없어야 합니다. 정각 배치 시간대에 `kubectl top pods -n airflow --containers`로 scheduler 최댓값을 다시 재서 requests·limit이 맞는지 봅니다(12/9 1394Mi는 14:03 측정값으로 최댓값 확인 전).
   6. 백업한 목록의 DAG만 다시 활성화하고, 다음 정시 구간에서 재시작 수가 늘지 않는지(`RESTARTS`), 매시 DAG가 성공하는지, 작업 파드가 worker 노드에 뜨는지 확인합니다.
 - 되돌리기: `helm rollback airflow <1번에서 기록한 REVISION> -n airflow` 후 DAG 상태 확인. 값 파일만 바뀌어 DB·이미지 변경은 없습니다.
 - 비용: 고정 노드는 그대로입니다. worker 노드가 매시 작업 동안 켜집니다(작업 시간 + 유휴 약 10분 뒤 축소). 하루 약 12시간 켜진다고 보면 e2-standard-2 1대 반나절분, 하루 약 1달러 안팎입니다 [추정, 적용 후 결제 화면으로 확인].
