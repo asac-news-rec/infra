@@ -72,14 +72,15 @@ resource "google_container_cluster" "main" {
     }
 
     # 12/17 발표까지 노드 업그레이드 동결. 12/6처럼 노드가 바뀌어 Pod가 옮겨지는 일을 막는다.
-    # NO_MINOR_OR_NODE_UPGRADES: 노드는 minor·patch 모두 막고, 관리 영역(control plane)은 patch만 허용(보안 패치).
+    # NO_UPGRADES: 노드와 관리 영역(control plane) 모두 minor·patch를 막는다. 한 구역(zonal) 클러스터라 관리 영역 patch 중에도
+    # 몇 분간 쿠버네티스 API가 멈추므로 발표 전에는 이것까지 막는다. 최대 90일, 공식 권장 30일 미만(이번 약 21일).
     # 끝: 2027-01-01 00:00 KST. 지나면 원래대로 위 시간대에 업그레이드한다. 심각한 보안 취약점은 GKE가 예외로 진행할 수 있다.
     maintenance_exclusion {
       exclusion_name = "final-presentation-freeze"
       start_time     = "2026-12-10T00:00:00Z"
       end_time       = "2026-12-31T15:00:00Z"
       exclusion_options {
-        scope = "NO_MINOR_OR_NODE_UPGRADES"
+        scope = "NO_UPGRADES"
       }
     }
   }

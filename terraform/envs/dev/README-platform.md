@@ -112,10 +112,11 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 | 설정 | 값 | 효과 |
 | --- | --- | --- |
 | 유지보수 시간대 | 매일 04:00~08:00 KST(19:00~23:00 UTC) | 02:30 학습(약 15분)과 겹치지 않음. 매시 작업과는 겹칠 수 있음(다음 정시에 다시 돔) |
-| 제외 기간 | 12/10 09:00 ~ 2027-01-01 00:00 KST, 범위 `NO_MINOR_OR_NODE_UPGRADES` | 노드 minor·patch 업그레이드 금지, 관리 영역은 patch(보안)만 허용 |
+| 제외 기간 | 12/10 09:00 ~ 2027-01-01 00:00 KST, 범위 `NO_UPGRADES` | 노드와 관리 영역 모두 minor·patch 자동 업그레이드 금지 |
 
 공식 문서 근거([Maintenance windows and exclusions](https://cloud.google.com/kubernetes-engine/docs/concepts/maintenance-windows-and-exclusions), 12/10 확인):
-- `No minor or node upgrades`는 노드의 minor·patch 자동 업그레이드를 막고, 관리 영역은 patch만 허용합니다. 최대 길이는 해당 minor 버전의 지원 종료까지(6개월 미만 권장)입니다.
+- `No upgrades`는 관리 영역과 노드의 minor·patch 자동 업그레이드를 모두 막습니다. 최대 90일이며 중요한 patch를 놓치지 않도록 30일 미만을 권장합니다(이번 약 21일).
+- 왜 관리 영역 patch까지 막나: 우리 클러스터는 한 구역(zonal)이라 관리 영역이 1대입니다. 관리 영역 patch 중 몇 분간 쿠버네티스 API를 쓸 수 없어 그 사이 Airflow가 작업 Pod를 만들지 못합니다. 발표 전에는 이것도 막고, 대가로 약 3주 동안 보안 patch가 늦어지는 것을 받아들입니다(1/1 이후 시간대 안에서 받음).
 - 범위를 고르는 제외는 **릴리스 채널에 등록된 클러스터**만 쓸 수 있습니다(우리는 `REGULAR`).
 - 제외 기간은 **92일 동안 최소 48시간**의 유지보수 시간을 남겨야 합니다(이번 제외는 약 21일).
 - **심각한 보안 취약점**은 GKE가 정책을 무시하고 진행할 수 있고, **지원 종료** 시점에는 자동 업그레이드가 일어납니다. 노드 **자동 복구(auto-repair)** 는 시간대·제외와 별개로 동작합니다.
