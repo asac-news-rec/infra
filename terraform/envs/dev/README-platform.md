@@ -103,6 +103,35 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 - 클러스터 삭제: `terraform destroy -target=google_container_cluster.main` (몇 주 이상 안 쓸 때만. 노드 풀도 함께 지워집니다)
 - Cloud SQL은 `deletion_protection`으로 보호됩니다. 지워야 하면 코드에서 값을 false로 바꾸고 apply한 뒤 destroy합니다.
 
+## 자동 업그레이드 시간대와 동결 (이슈 #102)
+
+**왜:** 12/6 12:39~13:20 GKE가 노드를 자동으로 업그레이드하면서 Pod가 다른 노드로 옮겨졌고, 메모리에만 있던 Valkey 피처가 비었습니다(키 28,216 → 517). 학습 Pod(`train_pctr`)도 단독 Pod라 노드에서 내보내지면 다시 뜨지 않고 실패합니다. 멘토 지시(12/8): 발표까지 자동 업그레이드가 일어나지 않게 한다.
+
+**왜 auto_upgrade를 끄지 않나:** 클러스터가 릴리스 채널(`REGULAR`)에 있어서 노드 풀 `auto_upgrade`를 끌 수 없습니다. 그래서 **시간대**와 **제외 기간**으로 막습니다(`gke.tf`의 `maintenance_policy`).
+
+| 설정 | 값 | 효과 |
+| --- | --- | --- |
+| 유지보수 시간대 | 매일 04:00~08:00 KST(19:00~23:00 UTC) | 02:30 학습(약 15분)과 겹치지 않음. 매시 작업과는 겹칠 수 있음(다음 정시에 다시 돔) |
+| 제외 기간 | 12/10 09:00 ~ 2027-01-01 00:00 KST, 범위 `NO_UPGRADES` | 노드와 관리 영역 모두 minor·patch 자동 업그레이드 금지 |
+
+공식 문서 근거([Maintenance windows and exclusions](https://cloud.google.com/kubernetes-engine/docs/concepts/maintenance-windows-and-exclusions), 12/10 확인):
+- `No upgrades`는 관리 영역과 노드의 minor·patch 자동 업그레이드를 모두 막습니다. 최대 90일이며 중요한 patch를 놓치지 않도록 30일 미만을 권장합니다(이번 약 21일).
+- 왜 관리 영역 patch까지 막나: 우리 클러스터는 한 구역(zonal)이라 관리 영역이 1대입니다. 관리 영역 patch 중 몇 분간 쿠버네티스 API를 쓸 수 없어 그 사이 Airflow가 작업 Pod를 만들지 못합니다. 발표 전에는 이것도 막고, 대가로 약 3주 동안 보안 patch가 늦어지는 것을 받아들입니다(1/1 이후 시간대 안에서 받음).
+- 범위를 고르는 제외는 **릴리스 채널에 등록된 클러스터**만 쓸 수 있습니다(우리는 `REGULAR`).
+- 제외 기간은 **92일 동안 최소 48시간**의 유지보수 시간을 남겨야 합니다(이번 제외는 약 21일).
+- **심각한 보안 취약점**은 GKE가 정책을 무시하고 진행할 수 있고, **지원 종료** 시점에는 자동 업그레이드가 일어납니다. 노드 **자동 복구(auto-repair)** 는 시간대·제외와 별개로 동작합니다.
+
+적용(WSL, `terraform/envs/dev`): 원칙은 PR #48·#51이 main에 들어가 main의 `plan` 차이가 이 변경뿐일 때 적용하는 것입니다. 그 전에는 main 전체 `plan`이 두 PR의 리소스를 지우려 하므로(12/8 plan: 12 destroy) 반드시 클러스터만 대상으로 봅니다.
+
+```bash
+terraform plan -target=google_container_cluster.main
+```
+
+- 기대 결과: `google_container_cluster.main`이 **update in-place**(`~`)이고 `maintenance_policy`만 추가. `must be replaced`가 보이면 멈춥니다.
+- 확인: `gcloud container clusters describe news-rec-gke --zone asia-northeast3-a --format='yaml(maintenancePolicy)'`
+- 되돌리기: `maintenance_policy` 블록을 지우고 같은 방식으로 apply → GKE가 다시 아무 시각에나 업그레이드합니다.
+- 비용: 설정 자체에는 비용이 없습니다 **[추정]**.
+
 ## 문제가 생기면
 | 증상 | 확인 |
 |---|---|

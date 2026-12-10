@@ -60,6 +60,31 @@ resource "google_container_cluster" "main" {
     channel = "REGULAR"
   }
 
+  # 자동 업그레이드 시각과 발표 전 동결(이슈 #102). README-platform.md 「자동 업그레이드 시간대와 동결」 참고.
+  # 릴리스 채널(REGULAR) 클러스터는 노드 풀 auto_upgrade를 끌 수 없어서, 시간대와 제외 기간으로 막는다.
+  maintenance_policy {
+    # 매일 04:00~08:00 KST(19:00~23:00 UTC)에만 자동 유지보수를 한다. 02:30 학습(약 15분)을 피한다.
+    # GKE는 UTC로 돌려주므로 처음부터 UTC("Z")로 적어야 plan에 계속 차이가 나지 않는다.
+    recurring_window {
+      start_time = "2026-12-01T19:00:00Z"
+      end_time   = "2026-12-01T23:00:00Z"
+      recurrence = "FREQ=DAILY"
+    }
+
+    # 12/17 발표까지 노드 업그레이드 동결. 12/6처럼 노드가 바뀌어 Pod가 옮겨지는 일을 막는다.
+    # NO_UPGRADES: 노드와 관리 영역(control plane) 모두 minor·patch를 막는다. 한 구역(zonal) 클러스터라 관리 영역 patch 중에도
+    # 몇 분간 쿠버네티스 API가 멈추므로 발표 전에는 이것까지 막는다. 최대 90일, 공식 권장 30일 미만(이번 약 21일).
+    # 끝: 2027-01-01 00:00 KST. 지나면 원래대로 위 시간대에 업그레이드한다. 심각한 보안 취약점은 GKE가 예외로 진행할 수 있다.
+    maintenance_exclusion {
+      exclusion_name = "final-presentation-freeze"
+      start_time     = "2026-12-10T00:00:00Z"
+      end_time       = "2026-12-31T15:00:00Z"
+      exclusion_options {
+        scope = "NO_UPGRADES"
+      }
+    }
+  }
+
   resource_labels = local.labels
 
   deletion_protection = var.gke_deletion_protection
