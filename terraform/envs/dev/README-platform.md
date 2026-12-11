@@ -169,6 +169,19 @@ Cloud Run 리비전은 Secret 값과 이미지가 있어야 뜨므로 두 번에
 
 위 두 묶음의 `-target`으로 `terraform destroy`(2차 먼저). Secret을 지우면 값도 사라지므로 다시 만들 때는 2번부터 반복합니다. 데이터는 Cloud SQL `behavior_logs`에 있어 서비스를 지워도 남습니다.
 
+## 뉴스 WAS Cloud Run 최소 인스턴스 (이슈 #119)
+
+`news-feed`(뉴스 WAS, Cloud Run)는 이 Terraform이 아니라 backend 저장소 CD가 관리합니다. 아래 값은 `gcloud`로 직접 바꿨으므로 여기에 기록합니다.
+
+- **적용**: 12/11 13:23 KST, `gcloud run services update news-feed --region asia-northeast3 --min-instances 1` → 리비전 `news-feed-00045-8bq`. 확인 결과 `autoscaling.knative.dev/minScale: '1'`, `maxScale: '3'`(13:31 확인).
+- **이유**(태원 님 제안): backend PR #41은 앱이 켜질 때 DB 연결 1개를 미리 만든다(`min_size=1`, 최대 4). 최소 인스턴스가 0이면 요청이 없을 때 인스턴스가 꺼지면서 그 연결도 사라지고, 다음 첫 요청이 콜드 스타트(컨테이너 시작 + 연결 생성)를 다시 겪는다. 최소 1은 그 효과를 유지한다. 시작 CPU 부스트(`startup-cpu-boost`)는 이전부터 켜져 있었다.
+- **덮어쓰기 여부**: backend CD(`cd.yml`)는 `gcloud run services update --container fastapi --image`로 이미지만 바꾸므로 이 값은 다음 배포에도 유지된다.
+- **DB 연결 수**: 바뀌지 않는다. 최대 인스턴스 3 × 풀 최대 4 = 최대 12개(Cloud SQL `max_connections` 50 안).
+- **비용(설계 대가)**: 인스턴스 1개가 요청이 없어도 대기 상태로 과금된다. 컨테이너 3개 합계 3 vCPU·1GiB(fastapi 1000m/512Mi, 나머지 두 컨테이너 각 1 vCPU/256Mi). CPU를 요청 처리 때만 받는 방식(`cpu-throttling` 기본값)이라 대기 중에는 낮은 대기 단가가 붙는다. 대기 단가를 vCPU·GiB 초당 약 $0.0000025로 보면 한 달 약 $26, 발표까지 약 6일이면 약 $5 수준이다(**[확인 필요]**: 서울 리전 단가는 공식 가격 계산기·결제 화면으로 확인).
+- **전후 비교**(Cloud Run 콘솔 → `news-feed` → 측정항목, 기준 시각 12/11 13:23 KST): 요청 지연 시간 p99, 컨테이너 시작 지연 시간, 인스턴스 수, 청구 가능 인스턴스 시간. 수집기가 멈춰 트래픽이 거의 없으므로 같은 시간대·같은 부하(가상 독자 또는 k6)를 준 구간끼리 비교한다.
+- **확인**: `gcloud run services describe news-feed --region asia-northeast3 --format=yaml | grep -E "minScale|maxScale"`
+- **되돌리기**: `gcloud run services update news-feed --region asia-northeast3 --min-instances 0`(새 리비전이 만들어지고 대기 인스턴스가 사라진다). 발표(12/17) 뒤 유지할지 0으로 되돌릴지 정한다.
+
 ## MLflow 기록 저장소 (임시 예외)
 위 설명의 "상태는 클러스터 밖(Cloud SQL, GCS, BigQuery)에 둔다"는 전제에 **현재 MLflow 기록은 예외**입니다. 실험 기록과 모델 버전은 클러스터 디스크(PVC)의 SQLite 파일에 있어서 노드를 꺼도 남지만 PVC를 지우면 사라집니다. 롤백과 백업은 `k8s/mlflow/README.md`를 보세요. Cloud SQL로 옮기는 것은 후속 작업입니다.
 
