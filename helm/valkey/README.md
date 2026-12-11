@@ -83,21 +83,24 @@ values를 바꿀 때의 절차다. 02:30 학습·매시 정각 materialize와 �
 # 1) 레포(WSL)에서 수정한 values를 배스천으로 다시 복사한다. 빠뜨리면 레포와 클러스터 값이 어긋난다
 gcloud compute scp helm/valkey/values.yaml news-rec-bastion:~/values.yaml --zone <존> --tunnel-through-iap --project <프로젝트-ID>
 
-# 2) 배스천에서 반영한다(Recreate라 옛 파드가 먼저 내려가고 수십 초 접속이 끊긴다. 디스크가 있으면 데이터는 남는다)
+# 2) 배스천에서 먼저 API 서버 검증만 한다(실제 변경 없음, Helm 3.13 이상). 교체 방식 변경 같은 거부(Forbidden)를 미리 잡는다
+helm upgrade valkey valkey/valkey --version 0.12.1 -n valkey -f ~/values.yaml --dry-run=server
+
+# 3) 배스천에서 반영한다(Recreate라 옛 파드가 먼저 내려가고 수십 초 접속이 끊긴다. 디스크가 있으면 데이터는 남는다)
 helm upgrade valkey valkey/valkey --version 0.12.1 -n valkey -f ~/values.yaml
 
-# 3) 적용된 값이 레포의 values.yaml과 같은지 확인한다
+# 4) 적용된 값이 레포의 values.yaml과 같은지 확인한다
 helm get values valkey -n valkey
 
-# 되돌리기
-helm rollback valkey -n valkey
+# 되돌리기(<이전 REVISION>은 helm history valkey -n valkey로 확인)
+helm rollback valkey <이전 REVISION> -n valkey
 ```
 
-레포 값과 클러스터 값이 같은지는 지금은 사람이 2)·3) 단계를 지켜서 맞춘다(Argo CD 같은 자동 동기화는 아직 없다).
+레포 값과 클러스터 값이 같은지는 지금은 사람이 2)~4) 단계를 지켜서 맞춘다(Argo CD 같은 자동 동기화는 아직 없다).
 
 ## 디스크 저장 켜기 (이슈 #113)
 
-배스천에서 위 "바꾸기와 삭제" 1)~3)으로 업그레이드한 뒤 확인한다.
+배스천에서 위 "바꾸기와 삭제" 1)~4)로 업그레이드한 뒤 확인한다.
 
 ```bash
 # 적용 전 키 수 기록
@@ -109,9 +112,9 @@ kubectl exec -n valkey deploy/valkey -- valkey-cli config get appendonly
 
 1. 처음 켤 때는 빈 디스크로 시작하므로 "재시작한 뒤 다시 채우기"로 전체 materialize를 한다.
 2. 재시작 실험: `kubectl delete pod -n valkey -l app.kubernetes.io/name=valkey` 후 새 파드에서 `dbsize`가 그대로인지 본다.
-3. 되돌리기: `helm rollback valkey -n valkey`(디스크 없는 이전 값으로 돌아가며 파드가 재시작된다) → 전체 materialize. 남은 PVC는 `kubectl delete pvc -n valkey valkey`로 지운다.
+3. 되돌리기: `helm rollback valkey <이전 REVISION> -n valkey`(디스크 없는 이전 값으로 돌아가며 파드가 재시작된다) → 전체 materialize. `keepPvc: true`라서 PVC(`valkey`)와 AOF는 rollback 뒤에도 남는다. 다시 디스크를 켜면 그대로 붙어 복구에 쓸 수 있고, 더 쓰지 않을 때만 `kubectl delete pvc -n valkey valkey`로 직접 지운다.
 
-비용: `standard-rwo` 1Gi 디스크 1개(월 소액, 가격 계산기 확인 필요). 노드 비용은 그대로다.
+비용: `standard-rwo`(pd-balanced) 1Gi 디스크 1개. GB당 월 약 $0.1대라 한 달 수백 원 수준이다(서울 리전 정확한 단가는 가격 계산기로 확인). 디스크는 노드를 0개로 줄여도, PVC를 지우기 전까지 계속 과금된다. 노드 비용은 그대로다.
 
 ## 재시작한 뒤 다시 채우기
 
@@ -125,4 +128,4 @@ kubectl exec -n valkey deploy/valkey -- valkey-cli config get appendonly
 helm -n valkey uninstall valkey
 ```
 
-디스크를 켜서 PVC를 만들었다면 삭제 후에 PVC가 남는지 확인하고 따로 지운다.
+`keepPvc: true`라서 uninstall 뒤에도 PVC(`valkey`)가 남는다(`helm.sh/resource-policy: keep`). `kubectl get pvc -n valkey`로 확인하고, 더 쓰지 않으면 `kubectl delete pvc -n valkey valkey`로 지운다.

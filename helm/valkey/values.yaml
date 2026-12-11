@@ -19,6 +19,10 @@ dataStorage:
   enabled: true
   requestedSize: 1Gi
   className: standard-rwo
+  # true면 PVC에 helm.sh/resource-policy: keep이 붙어 rollback·uninstall 때도 디스크가 지워지지 않는다.
+  # 기본값 false면 rollback(디스크 없는 이전 값) 한 번에 AOF가 사라진다. 이슈 #104 재설치 때 데이터를 지키려는 목적이다.
+  # 대가: 필요 없어지면 kubectl delete pvc -n valkey valkey로 직접 지워야 하고, 지우기 전까지 디스크 비용이 계속 나간다.
+  keepPvc: true
 
 # 디스크(ReadWriteOnce)는 한 노드에만 붙고, 같은 AOF 파일에 두 Pod가 동시에 쓰면 안 된다.
 # 기본값 RollingUpdate는 새 Pod를 먼저 띄우므로, 옛 Pod를 먼저 끄는 Recreate로 바꾼다.
