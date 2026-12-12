@@ -26,6 +26,17 @@
 --   DROP OWNED BY news_candidate_owner;
 --   DROP ROLE news_candidate_owner;
 
+-- 0. 사전 점검: 비밀번호 변수가 비어 있으면 멈춘다. Secret이 없거나 값이 없으면 gcloud가 실패해도 psql은
+--    빈 문자열을 받아 계속 진행하므로(12/12 실제 발생), 여기서 막는다. 값 자체는 출력하지 않는다.
+SELECT set_config('newsrec.dev_pw_len', length(:'dev_pw')::text, true) IS NOT NULL AS dev_pw_checked;
+DO $check$
+BEGIN
+    IF current_setting('newsrec.dev_pw_len')::int < 16 THEN
+        RAISE EXCEPTION 'dev_pw가 비어 있거나 짧습니다. Secret news-db-backend-dev-password에 값을 먼저 넣으세요.';
+    END IF;
+END
+$check$;
+
 -- 1. 소유 그룹. postgres(Cloud SQL에서는 슈퍼유저가 아님)가 표 주인을 바꾸려면 이 그룹의 구성원이어야 한다.
 CREATE ROLE news_candidate_owner NOLOGIN;
 GRANT news_candidate_owner TO postgres;
