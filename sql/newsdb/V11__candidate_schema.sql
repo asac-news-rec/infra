@@ -225,3 +225,11 @@ COMMIT;
 --       public.article_embedding_jobs, public.article_embeddings;
 --   COMMIT;
 --   -- vector 확장은 다른 표가 쓰지 않을 때만 CASCADE 없이: DROP EXTENSION IF EXISTS vector;
+--
+-- [infra 롤백: 기존 표 권한] 8번은 기존 표 5개에 SELECT를 줍니다. 이 중 V11 전부터 있던 권한은 남기고 새로 생긴 것만 회수합니다.
+--   적용 전에 아래 결과를 PR 댓글에 남겨 둔다(news_app이 이미 가진 권한 목록):
+--     SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants
+--     WHERE grantee = 'news_app' AND table_name IN ('news_articles','article_views','article_likes','article_like_history','news_impressions')
+--     GROUP BY table_name ORDER BY table_name;
+--   롤백 때는 그 목록에 SELECT가 없던 표만 회수한다. 예: news_impressions가 INSERT만 있었다면
+--     REVOKE SELECT ON public.news_impressions FROM news_app;   -- INSERT는 기존 권한이라 유지
