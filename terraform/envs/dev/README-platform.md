@@ -91,7 +91,8 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 ```bash
 PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secrets versions add news-db-backend-dev-password --data-file=-; unset PW
 ```
-- 만료 뒤 정리: V13 머리말의 "만료 정리" SQL로 로그인 계정만 지우고(표는 남음), `backend_dev_users = []`로 apply해서 만료된 바인딩을 지웁니다.
+- 만료 뒤 정리: V13 머리말의 "만료 정리" SQL(첫 줄 `GRANT news_backend_dev TO postgres;` 필수, Cloud SQL의 postgres는 슈퍼유저가 아님)로 로그인 계정만 지우고(표는 남음), `backend_dev_users = []`로 apply해서 만료된 바인딩을 지웁니다.
+- 배스천 권한은 만료가 없고 범위가 넓습니다(클러스터 접근 포함). 이번 계정을 위해 `bastion_users`에 **새로 추가한** 사람이면 만료 정리 때 `bastion_users`에서도 빼고 apply합니다.
 
 ## 비용과 끄는 법 (공식 가격 계산기로 확인 필요)
 - **노드(VM)는 켜져 있는 시간만큼 과금**됩니다. 노드가 0개이면 노드 요금이 없습니다. 한 구역(zonal) 클러스터의 관리비는 월 무료 혜택 대상으로 알려져 있습니다(**[확인 필요]**).

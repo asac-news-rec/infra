@@ -6,15 +6,21 @@
 -- 못 하는 것: 기존 표(기사·조회·좋아요·좋아요 이력·반환 기록) 쓰기·구조 변경, 다른 계정 권한 변경.
 -- 표를 소유 그룹이 갖게 한 이유: 로그인 계정을 12/18에 지워도 표가 함께 사라지거나 주인 없는 표가 남지 않는다.
 --
+-- 검증(12/12 로컬 PostgreSQL 16): Cloud SQL처럼 postgres를 슈퍼유저가 아닌 CREATEROLE 계정으로 두고 V10~V13 적용,
+--   만료 정리(로그인 계정이 RESET ROLE로 직접 만든 표까지 그룹으로 옮겨짐), 전체 롤백까지 성공.
 -- 실행: postgres 계정, V11 적용 뒤. 한 트랜잭션(-1)으로 실행한다. 비밀번호는 Secret Manager에서 읽어 변수로만 넘긴다(화면·파일에 남지 않음).
 --   PGPASSWORD="$(gcloud secrets versions access latest --secret=news-db-admin-password)" psql "host=127.0.0.1 port=5433 dbname=newsdb user=postgres" -X -v ON_ERROR_STOP=1 -v dev_pw="$(gcloud secrets versions access latest --secret=news-db-backend-dev-password)" -1 -f V13__backend_dev_role.sql
 --
--- 만료(12/18) 정리: 로그인 계정만 지운다. 소유 그룹과 표는 남는다(postgres로).
+-- 만료(12/18) 정리: 로그인 계정만 지운다. 소유 그룹과 표는 남는다(postgres로, psql -1로 한 번에).
+-- Cloud SQL의 postgres는 슈퍼유저가 아니라서, 먼저 로그인 계정의 권한을 받아야 REASSIGN/DROP OWNED를 할 수 있다
+-- (없으면 "Only roles with privileges of role news_backend_dev may reassign objects owned by it"로 멈춤, 12/12 로컬 재현).
+-- postgres가 이 계정을 만들었으므로 ADMIN 권한이 있어 GRANT할 수 있다.
+--   GRANT news_backend_dev TO postgres;
 --   REASSIGN OWNED BY news_backend_dev TO news_candidate_owner;
 --   DROP OWNED BY news_backend_dev;
 --   DROP ROLE news_backend_dev;
 --
--- 전체 롤백(표 주인을 postgres로 되돌리고 그룹까지 삭제, 데이터는 지우지 않음):
+-- 전체 롤백(표 주인을 postgres로 되돌리고 그룹까지 삭제, 데이터는 지우지 않음). postgres는 1번에서 그룹 구성원이 되어 바로 실행된다:
 --   위 만료 정리를 먼저 한 뒤
 --   REASSIGN OWNED BY news_candidate_owner TO postgres;
 --   DROP OWNED BY news_candidate_owner;
