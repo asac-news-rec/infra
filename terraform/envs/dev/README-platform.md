@@ -81,8 +81,12 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 ## 백엔드 개발용 기한부 DB 계정 (`backend-dev-access.tf`, `sql/newsdb/V13__backend_dev_role.sql`)
 관리자(postgres) 비밀번호를 나누어 주지 않고, 후보선정 표만 고칠 수 있는 계정을 기한부로 줍니다(12/11 태원 님 요청).
 - DB: 로그인 계정 `news_backend_dev`(**2026-12-18 23:59 KST 만료**, 동시 접속 3개)는 접속하면 소유 그룹 `news_candidate_owner`로 동작합니다. 그룹은 V11의 새 표 5개와 새로 만드는 표의 주인이고, 기존 표 5개는 읽기만 합니다.
-- GCP: `backend_dev_users`(terraform.tfvars)에 적은 사람에게 비밀번호 Secret(`news-db-backend-dev-password`) 읽기와 `roles/cloudsql.client`를 줍니다. 둘 다 IAM 조건으로 `backend_dev_access_expires`(기본 2026-12-19 00:00 KST)에 자동 만료됩니다.
-- 접속 길 두 가지: ① 배스천 경유(`bastion_users`에 있으면 추가 권한 없음) ② 로컬 PC에서 `cloud-sql-proxy final-project-513508:asia-northeast3:news-rec-pg --port 5433` 후 `psql "host=127.0.0.1 port=5433 dbname=newsdb user=news_backend_dev"`.
+- GCP: `backend_dev_users`(terraform.tfvars)에 적은 사람에게 비밀번호 Secret(`news-db-backend-dev-password`) 읽기만 줍니다. IAM 조건으로 `backend_dev_access_expires`(기본 2026-12-19 00:00 KST)에 자동 만료됩니다. Cloud SQL 연결 자격(`roles/cloudsql.client`)은 주지 않습니다.
+- 접속 길은 배스천 하나입니다(`bastion_users`에 있어야 함). 배스천에는 psql이 없으므로, 내 PC → 배스천 SSH 터널 → 클러스터의 `cloud-sql-proxy`로 이어 내 PC의 psql로 접속합니다.
+  1. 내 PC 터미널 A: `gcloud compute ssh news-rec-bastion --zone asia-northeast3-a --tunnel-through-iap --project final-project-513508 -- -L 5433:127.0.0.1:5433`
+  2. 1번으로 열린 배스천 셸: `kubectl -n airflow port-forward svc/cloud-sql-proxy 5433:5432`
+  3. 내 PC 터미널 B: `PGPASSWORD="$(gcloud secrets versions access latest --secret=news-db-backend-dev-password)" psql "host=127.0.0.1 port=5433 dbname=newsdb user=news_backend_dev"`
+  - port-forward는 파드로 직접 들어가므로 `airflow` 네임스페이스만 허용하는 NetworkPolicy와 관계없이 닿습니다 **[확인 필요: 첫 접속에서 확인]**. 클러스터가 켜져 있어야 합니다.
 - 적용 순서: `terraform apply`(Secret 껍데기·권한) → 비밀번호 값 넣기(아래) → V11 적용 뒤 V13 적용(파일 머리말 명령).
 ```bash
 PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secrets versions add news-db-backend-dev-password --data-file=-; unset PW
