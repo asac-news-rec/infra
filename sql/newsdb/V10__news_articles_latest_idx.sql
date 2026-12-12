@@ -10,6 +10,9 @@
 --
 -- CONCURRENTLY는 트랜잭션 블록 안에서 실행할 수 없으므로 psql -1을 붙이지 않는다(문장마다 자동 커밋).
 -- CONCURRENTLY는 표를 잠그지 않아, 만드는 동안에도 기사 INSERT/UPDATE와 피드 조회가 계속 된다(대신 일반 인덱스보다 오래 걸린다).
+-- 대신 시작 시점에 열려 있던 트랜잭션이 모두 끝날 때까지 기다린다. 오류 없이 오래 멈춰 있으면 기다리게 만드는 세션을 확인한다:
+--   SELECT pid, state, xact_start, left(query, 80) FROM pg_stat_activity
+--    WHERE datname = 'newsdb' AND xact_start IS NOT NULL ORDER BY xact_start;
 -- 실행: postgres 계정(테이블 소유자), DB 이름은 newsdb(이슈 본문의 news_app은 계정 이름).
 --   PGPASSWORD="$(gcloud secrets versions access latest --secret=news-db-admin-password)" psql "host=127.0.0.1 port=5433 dbname=newsdb user=postgres" -v ON_ERROR_STOP=1 -f V10__news_articles_latest_idx.sql
 --
