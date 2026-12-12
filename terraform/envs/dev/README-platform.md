@@ -138,9 +138,9 @@ PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secr
 
 **왜:** 12/12 02:30(KST) `train_pctr` 학습 파드가 3번 모두 메모리 부족(`OOMKilled`, 종료 코드 137)으로 실패해 모델 교체가 건너뛰어졌습니다. 학습 범위가 14일로 가득 차 training set이 149,234행이 되었고(12/9 73,092행에서 최대 2.5GB), Feast 피처를 붙이는 단계에서 파드 상한 5Gi를 넘었습니다. `e2-standard-2`(8GB)는 파드가 쓸 수 있는 메모리가 약 6Gi라 DAG 상한만 올려서는 들어가지 않습니다.
 
-**무엇을:** `gke_worker_machine_type` 기본값 `e2-standard-2` → `e2-highmem-2`(2 vCPU·16GB). 병목이 CPU가 아니라 메모리라서 `e2-standard-4`(4 vCPU·16GB) 대신 메모리형을 씁니다. 학습 파드 상한(requests 8Gi·limits 10Gi)은 data-ml-pipeline `dags/train_pctr.py`에서 바꿉니다.
+**무엇을:** `gke_worker_machine_type` 기본값 `e2-standard-2` → `e2-highmem-2`(2 vCPU·16GB). 병목이 CPU가 아니라 메모리라서 `e2-standard-4`(4 vCPU·16GB) 대신 메모리형을 씁니다. 학습 파드 메모리(requests·limits 모두 10Gi)는 data-ml-pipeline `dags/train_pctr.py`에서 바꿉니다. requests를 limits보다 낮게 두면 매시 작업 파드(각 2Gi)와 한 노드에 같이 올라간 뒤 노드 메모리가 모자랄 때 requests보다 많이 쓰는 학습 파드가 먼저 내보내집니다(`Evicted`). 같게 두면 겹칠 때 매시 작업 파드가 2번째 worker 노드로 갑니다(`gke_worker_max_nodes = 2` 안).
 
-**순서(두 저장소):** ① 이 저장소 적용(노드 사양) → ② data-ml-pipeline 파드 상한 변경. ②가 먼저면 8Gi를 받아 줄 노드가 없어 학습 파드가 Pending으로 머물다 실패합니다.
+**순서(두 저장소):** ① 이 저장소 적용(노드 사양) → ② data-ml-pipeline 파드 상한 변경. ②가 먼저면 10Gi를 받아 줄 노드가 없어 학습 파드가 Pending으로 머물다 실패합니다.
 
 **적용:**
 - 로컬 `terraform.tfvars`에 `gke_worker_machine_type`이 있으면 기본값보다 우선하므로, 그 줄을 지우거나 같은 값으로 바꿉니다.
@@ -148,7 +148,7 @@ PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secr
 - 적용 시각: worker 노드에서 도는 작업이 끊기지 않게 매시 작업이 끝난 뒤(:10 이후)에 하고, 02:30 학습 시간은 피합니다.
 - 확인: `gcloud container node-pools describe worker --cluster news-rec-gke --zone asia-northeast3-a --format="value(config.machineType)"`가 `e2-highmem-2`인지, 다음 매시 작업 파드가 worker 노드에서 성공하는지 봅니다.
 
-**되돌리기:** 기본값을 `e2-standard-2`로 되돌리고 `plan`·`apply`. worker 풀은 일이 없으면 노드 0대라 상주 서비스(Airflow·Valkey·MLflow·추론 서버) 영향이 없습니다. 단 data-ml-pipeline 파드 상한이 이미 8Gi로 올라가 있으면 먼저 그쪽을 되돌립니다.
+**되돌리기:** 기본값을 `e2-standard-2`로 되돌리고 `plan`·`apply`. worker 풀은 일이 없으면 노드 0대라 상주 서비스(Airflow·Valkey·MLflow·추론 서버) 영향이 없습니다. 단 data-ml-pipeline 파드 메모리가 이미 10Gi로 올라가 있으면 먼저 그쪽을 되돌립니다.
 
 **비용 [추정]:** worker 노드는 매시 배치 작업과 매일 학습 동안 켜집니다(하루 약 12시간 추정). `e2-highmem-2`는 `e2-standard-2`보다 시간당 약 1.35배라 하루 0.3~0.4달러 늘어나는 것으로 봅니다(`e2-standard-4`는 약 2배). 적용 후 결제 화면으로 확인합니다.
 
