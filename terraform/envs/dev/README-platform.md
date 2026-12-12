@@ -49,6 +49,13 @@ terraform apply tfplan
 - 배스천 VM 시작 스크립트가 `kubectl`과 GKE 인증 도구를 설치합니다. 실패하면 VM에 접속해 `sudo apt-get install -y kubectl google-cloud-cli-gke-gcloud-auth-plugin`을 실행합니다.
 - 배스천의 부팅 이미지는 Debian 13입니다. Debian 12 이미지(커널 6.1.0-55, 2026-11-14 빌드)에서 VM이 반복해서 멈춰 바꿨습니다(이슈 #46). 이미지를 바꾸면 VM이 교체되고, **VM이 교체되면 접속 권한(OS Login, IAP)이 사라집니다**(VM에 붙은 IAM 정책이라 VM과 함께 지워지며 11/17에 두 번 확인했습니다). 교체 뒤에는 아래 명령으로 다시 만듭니다: `terraform apply -target=google_compute_instance_iam_member.bastion_os_login -target=google_iap_tunnel_instance_iam_member.bastion_iap`. VM이 교체될 때 이 두 바인딩도 같이 다시 만들어지게 하는 근본 해결(`replace_triggered_by`)은 후속으로 합니다. 현재 VM의 이미지는 `debian-13-trixie-v20261116`입니다(2026-11-19 `gcloud compute disks describe`로 확인). 같은 멈춤이 재발하면 `image`를 이 이름으로 고정합니다. 패밀리(`debian-13`)를 유지하는 것은 새 VM이 보안 패치가 된 최신 빌드를 받게 하기 위해서이고, 고정하면 패치가 늦어집니다.
 
+## Airflow 로그 저장소 (이슈 #50)
+`airflow-logs.tf`가 만듭니다. Airflow 로그를 디스크 대신 GCS에 저장해, 로그가 폭증해도 디스크가 가득 차 서버가 멈추지 않게 합니다(멘토 11/16).
+- 버킷 `<프로젝트-ID>-airflow-logs`: 생성 60일이 지난 객체를 자동 삭제하는 **수명주기 규칙**(`age = 60`, `Delete`)이 있습니다. GCS의 "보존 정책(retention policy)"은 삭제를 **막는** 기능이라 쓰지 않습니다.
+- 권한: GCP 서비스 계정 `airflow`에 이 버킷의 객체 읽기·쓰기(`roles/storage.objectUser`, 이 버킷에만). 작업 로그는 스케줄러·트리거러가 올리고, 화면은 API 서버가 읽으므로 `airflow-api-server`도 Workload Identity로 연결했습니다.
+- Airflow 쪽 설정: `config.logging.remote_logging=True`, `config.logging.remote_base_log_folder=gs://<프로젝트-ID>-airflow-logs/logs`, `apiServer`의 서비스 계정 주석 `iam.gke.io/gcp-service-account`. 설치 값은 `helm/airflow`(이슈 #35)에서 관리합니다.
+- 로그 디스크(5Gi)는 작업 중 임시 파일용으로 남겨 둡니다.
+
 ## 클러스터에 접속하기
 클러스터는 비공개라서 **배스천에서만** 접속합니다.
 ```bash
@@ -77,6 +84,14 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 - 계정: `logging_api`, `logging_airflow`(시크릿 `logging-api-db-password`, `logging-airflow-db-password`). 권한(GRANT)은 서비스 담당자가 검증한 SQL로 부여합니다.
 - 접속: 클러스터 안에서 `cloud-sql-proxy.airflow.svc:5432`(Auth Proxy, `k8s/cloud-sql-proxy/`). NetworkPolicy로 `airflow` 네임스페이스에서만 들어올 수 있습니다.
 - `max_connections`는 g1-small에서 50입니다(2026-11-17 실측). 서비스별 연결 풀 크기를 합쳐 이 값을 넘지 않게 합니다.
+
+## GitHub Actions 인증과 프런트 배포 계정 (이슈 #40)
+`github-wif.tf`가 만듭니다. GitHub Actions가 **키 파일 없이** GCP에 인증하게 합니다(Workload Identity Federation).
+- WIF 풀 `github`와 GitHub 공급자 `github`: 조직 `asac-news-rec`의 실행만 받습니다(`attribute_condition`).
+- 배포 서비스 계정 `frontend-deploy`: `asac-news-rec/frontend`의 `frontend-production` 환경 실행만 이 계정을 대신 쓸 수 있습니다(`repo:asac-news-rec@349611381/frontend@1437850587:environment:frontend-production`). 브랜치(`main`) 제한은 GitHub 환경 설정(deployment branches)으로 합니다.
+- 권한: `news-rec` 이미지 저장소 업로드(`artifactregistry.writer`), Cloud Run `news-feed` 서비스 갱신(`run.developer`, 그 서비스에만), 런타임 계정 `news-feed-run`을 쓸 권한(`serviceAccountUser`, 그 계정에만).
+- 워크플로에서 쓰는 값: 공급자 `projects/<프로젝트-번호>/locations/global/workloadIdentityPools/github/providers/github`, 서비스 계정 `frontend-deploy@<프로젝트-ID>.iam.gserviceaccount.com`. 워크플로 권한에 `id-token: write`가 필요합니다.
+- **남은 것**: 백엔드 배포(`github-actions` 계정)는 아직 서비스 계정 키 파일(2026-11-10 생성)을 씁니다. WIF로 옮기고 키를 삭제하는 것은 후속 이슈로 합니다.
 
 ## 백엔드 개발용 기한부 DB 계정 (`backend-dev-access.tf`, `sql/newsdb/V13__backend_dev_role.sql`)
 관리자(postgres) 비밀번호를 나누어 주지 않고, 후보선정 표만 고칠 수 있는 계정을 기한부로 줍니다(12/11 태원 님 요청).
@@ -137,7 +152,7 @@ PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secr
 - 제외 기간은 **92일 동안 최소 48시간**의 유지보수 시간을 남겨야 합니다(이번 제외는 약 21일).
 - **심각한 보안 취약점**은 GKE가 정책을 무시하고 진행할 수 있고, **지원 종료** 시점에는 자동 업그레이드가 일어납니다. 노드 **자동 복구(auto-repair)** 는 시간대·제외와 별개로 동작합니다.
 
-적용(WSL, `terraform/envs/dev`): 원칙은 PR #48·#51이 main에 들어가 main의 `plan` 차이가 이 변경뿐일 때 적용하는 것입니다. 그 전에는 main 전체 `plan`이 두 PR의 리소스를 지우려 하므로(12/8 plan: 12 destroy) 반드시 클러스터만 대상으로 봅니다.
+적용(WSL, `terraform/envs/dev`): 원칙은 PR #48·#51이 main에 들어가 main의 `plan` 차이가 이 변경뿐일 때 적용하는 것입니다. 그 전에는 main 전체 `plan`이 두 PR의 리소스를 지우려 하므로(12/8 plan: 12 destroy) 반드시 클러스터만 대상으로 봅니다. 두 PR은 12/12에 main에 머지되었으므로, 이제는 전체 `plan`에서 destroy가 0인지 먼저 확인하고 적용합니다.
 
 ```bash
 terraform plan -target=google_container_cluster.main
