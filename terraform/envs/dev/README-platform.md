@@ -13,7 +13,7 @@
 | `bastion.tf` | 서비스 계정, VM(임시 외부 IP), 권한들 | 팀원이 GKE에 들어가는 통로(작은 VM 1대) |
 | `bastion-rbac.tf` | 사용자 지정 역할 1개, 베스천 서비스 계정에 연결 | 베스천이 Helm 차트가 만드는 쿠버네티스 권한 규칙(Role, RoleBinding)을 만들 수 있게 함 (이슈 #43) |
 | `gke.tf` | GKE Standard 클러스터 1개(비공개, 한 구역) | Valkey, MLflow, 추론 서버(필요하면 Airflow)가 올라갈 곳. 관리 주소에 공개 IP가 없고 배스천에서만 접속 |
-| `gke-nodepools.tf` | 노드 풀 2개(`fixed`, `worker`), 노드용 서비스 계정과 권한 | `fixed`는 항상 떠 있어야 하는 것, `worker`는 작업용(일반 VM, 일이 없으면 0개. 지금은 매일 학습만 씀. 학습은 중간에 회수되면 안 되는 단계가 있어 12/2 Spot에서 일반으로 바꿈, 이슈 #96) |
+| `gke-nodepools.tf` | 노드 풀 2개(`fixed`, `worker`), 노드용 서비스 계정과 권한 | `fixed`는 항상 떠 있어야 하는 것, `worker`는 작업용(일반 VM `e2-highmem-2`, 일이 없으면 0개. 매일 학습과 매시 배치 작업이 씀(이슈 #115). 학습은 중간에 회수되면 안 되는 단계가 있어 12/2 Spot에서 일반으로 바꿈(이슈 #96), 학습 파드 메모리 부족으로 12/12 메모리형으로 바꿈(이슈 #127)) |
 | `registry.tf` | (추가) `dockerhub-mirror` 저장소 | 비공개 노드가 인터넷 없이 Docker Hub 이미지를 받는 복사본 |
 | `cloudsql.tf` | Cloud SQL 인스턴스 + DB `newsdb` | 뉴스 DB. g1-small(공유 코어), 삭제 방지, 매일 백업 |
 | `cloudsql-databases.tf` | DB `behavior_logs`, `airflow`, `mlflow` | 같은 인스턴스 안에서 서비스별 DB 분리(멘토 11/5). 계정은 Terraform 밖에서 생성. 모든 DB(`newsdb` 포함)는 `deletion_policy = "ABANDON"`이라 코드에서 지워도 실제 DB는 남음 |
@@ -133,6 +133,26 @@ PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secr
   - 작업용 `worker` 풀은 자동으로 늘고 줄어서(0~`gke_worker_max_nodes`) 따로 조정하지 않습니다.
 - 클러스터 삭제: `terraform destroy -target=google_container_cluster.main` (몇 주 이상 안 쓸 때만. 노드 풀도 함께 지워집니다)
 - Cloud SQL은 `deletion_protection`으로 보호됩니다. 지워야 하면 코드에서 값을 false로 바꾸고 apply한 뒤 destroy합니다.
+
+## worker 노드 사양: 메모리형으로 변경 (이슈 #127)
+
+**왜:** 12/12 02:30(KST) `train_pctr` 학습 파드가 3번 모두 메모리 부족(`OOMKilled`, 종료 코드 137)으로 실패해 모델 교체가 건너뛰어졌습니다. 학습 범위가 14일로 가득 차 training set이 149,234행이 되었고(12/9 73,092행에서 최대 2.5GB), Feast 피처를 붙이는 단계에서 파드 상한 5Gi를 넘었습니다. `e2-standard-2`(8GB)는 파드가 쓸 수 있는 메모리가 약 6Gi라 DAG 상한만 올려서는 들어가지 않습니다.
+
+**무엇을:** `gke_worker_machine_type` 기본값 `e2-standard-2` → `e2-highmem-2`(2 vCPU·16GB). 병목이 CPU가 아니라 메모리라서 `e2-standard-4`(4 vCPU·16GB) 대신 메모리형을 씁니다. 학습 파드 상한(requests 8Gi·limits 10Gi)은 data-ml-pipeline `dags/train_pctr.py`에서 바꿉니다.
+
+**순서(두 저장소):** ① 이 저장소 적용(노드 사양) → ② data-ml-pipeline 파드 상한 변경. ②가 먼저면 8Gi를 받아 줄 노드가 없어 학습 파드가 Pending으로 머물다 실패합니다.
+
+**적용:**
+- 로컬 `terraform.tfvars`에 `gke_worker_machine_type`이 있으면 기본값보다 우선하므로, 그 줄을 지우거나 같은 값으로 바꿉니다.
+- `terraform plan`에서 바뀌는 것이 `google_container_node_pool.worker`뿐인지 확인합니다. 노드 사양 변경은 제자리 변경(새 사양 노드로 차례로 교체) 또는 노드 풀 교체(destroy 1·add 1)로 나올 수 있으며, 그 외 destroy는 0이어야 합니다.
+- 적용 시각: worker 노드에서 도는 작업이 끊기지 않게 매시 작업이 끝난 뒤(:10 이후)에 하고, 02:30 학습 시간은 피합니다.
+- 확인: `gcloud container node-pools describe worker --cluster news-rec-gke --zone asia-northeast3-a --format="value(config.machineType)"`가 `e2-highmem-2`인지, 다음 매시 작업 파드가 worker 노드에서 성공하는지 봅니다.
+
+**되돌리기:** 기본값을 `e2-standard-2`로 되돌리고 `plan`·`apply`. worker 풀은 일이 없으면 노드 0대라 상주 서비스(Airflow·Valkey·MLflow·추론 서버) 영향이 없습니다. 단 data-ml-pipeline 파드 상한이 이미 8Gi로 올라가 있으면 먼저 그쪽을 되돌립니다.
+
+**비용 [추정]:** worker 노드는 매시 배치 작업과 매일 학습 동안 켜집니다(하루 약 12시간 추정). `e2-highmem-2`는 `e2-standard-2`보다 시간당 약 1.35배라 하루 0.3~0.4달러 늘어나는 것으로 봅니다(`e2-standard-4`는 약 2배). 적용 후 결제 화면으로 확인합니다.
+
+**받아들인 설계 대가:** 메모리를 많이 쓰는 원인(Feast 피처를 한 번에 메모리로 가져오는 방식)은 그대로입니다. 나눠 가져오기는 발표 후 data-ml-pipeline 과제로 남깁니다.
 
 ## 자동 업그레이드 시간대와 동결 (이슈 #102)
 

@@ -109,7 +109,7 @@ resource "google_container_node_pool" "worker" {
     oauth_scopes = ["https://www.googleapis.com/auth/cloud-platform"]
     labels       = merge(local.labels, { pool = "worker" })
 
-    # 일반 VM(Spot 아님, 이슈 #96). 이 풀은 매일 학습(train_pctr)만 쓴다. 학습은 서비스용 모델 표시를 옮기는 단계가 있어
+    # 일반 VM(Spot 아님, 이슈 #96). 이 풀은 매일 학습(train_pctr)과 매시 배치 작업 파드(이슈 #115)가 쓴다. 학습은 서비스용 모델 표시를 옮기는 단계가 있어
     # 중간에 회수되면 다시 켜기가 빠질 수 있다(12/1 멘토링). 학습할 때만 노드가 떠서 Spot과의 비용 차이는 월 1달러 안팎(추정).
     spot = false
 
