@@ -23,9 +23,9 @@ variable "gke_fixed_node_count" {
 }
 
 variable "gke_worker_machine_type" {
-  description = "작업용(worker) 노드 풀의 VM 사양."
+  description = "작업용(worker) 노드 풀의 VM 사양. e2-highmem-2는 2 vCPU, 16GB(학습 파드 메모리 부족으로 e2-standard-2에서 변경, 이슈 #127)."
   type        = string
-  default     = "e2-standard-2"
+  default     = "e2-highmem-2"
 }
 
 variable "gke_worker_max_nodes" {

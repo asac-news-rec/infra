@@ -173,6 +173,6 @@ helm -n airflow uninstall airflow
   5-1. 메모리 확인: `kubectl describe pod airflow-scheduler-0 -n airflow`의 `Last State: Terminated` / `Reason: OOMKilled`가 없어야 합니다. 정각 배치 시간대에 `kubectl top pods -n airflow --containers`로 scheduler 최댓값을 다시 재서 requests·limit이 맞는지 봅니다(12/9 1394Mi는 14:03 측정값으로 최댓값 확인 전).
   6. 백업한 목록의 DAG만 다시 활성화하고, 다음 정시 구간에서 재시작 수가 늘지 않는지(`RESTARTS`), 매시 DAG가 성공하는지, 작업 파드가 worker 노드에 뜨는지 확인합니다.
 - 되돌리기: `helm rollback airflow <1번에서 기록한 REVISION> -n airflow` 후 DAG 상태 확인. 값 파일만 바뀌어 DB·이미지 변경은 없습니다.
-- 비용: 고정 노드는 그대로입니다. worker 노드가 매시 작업 동안 켜집니다(작업 시간 + 유휴 약 10분 뒤 축소). 하루 약 12시간 켜진다고 보면 e2-standard-2 1대 반나절분, 하루 약 1달러 안팎입니다 [추정, 적용 후 결제 화면으로 확인].
+- 비용: 고정 노드는 그대로입니다. worker 노드가 매시 작업 동안 켜집니다(작업 시간 + 유휴 약 10분 뒤 축소). 하루 약 12시간 켜진다고 보면 e2-standard-2 1대 반나절분, 하루 약 1달러 안팎입니다 [추정, 적용 후 결제 화면으로 확인]. 12/12부터 worker 노드는 `e2-highmem-2`(이슈 #127)라 약 1.35배입니다 [추정].
 - 받아들인 설계 대가: LocalExecutor라 스케줄러가 재시작하면 실행 중 작업이 끊기는 구조는 그대로입니다. 이번 변경은 재시작 원인(자원 부족)을 없애는 것이고, 실행기 교체(KubernetesExecutor)는 구조 변경이라 이번 범위에 넣지 않았습니다.
 - 적용 결과: (적용 후 기록)
