@@ -93,6 +93,22 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 - 워크플로에서 쓰는 값: 공급자 `projects/<프로젝트-번호>/locations/global/workloadIdentityPools/github/providers/github`, 서비스 계정 `frontend-deploy@<프로젝트-ID>.iam.gserviceaccount.com`. 워크플로 권한에 `id-token: write`가 필요합니다.
 - **남은 것**: 백엔드 배포(`github-actions` 계정)는 아직 서비스 계정 키 파일(2026-11-10 생성)을 씁니다. WIF로 옮기고 키를 삭제하는 것은 후속 이슈로 합니다.
 
+## 백엔드 개발용 기한부 DB 계정 (`backend-dev-access.tf`, `sql/newsdb/V13__backend_dev_role.sql`)
+관리자(postgres) 비밀번호를 나누어 주지 않고, 후보선정 표만 고칠 수 있는 계정을 기한부로 줍니다(12/11 태원 님 요청).
+- DB: 로그인 계정 `news_backend_dev`(**2026-12-18 23:59 KST 만료**, 동시 접속 3개)는 접속하면 소유 그룹 `news_candidate_owner`로 동작합니다. 그룹은 V11의 새 표 5개와 새로 만드는 표의 주인이고, 기존 표 5개는 읽기만 합니다.
+- GCP: `backend_dev_users`(terraform.tfvars)에 적은 사람에게 비밀번호 Secret(`news-db-backend-dev-password`) 읽기만 줍니다. IAM 조건으로 `backend_dev_access_expires`(기본 2026-12-19 00:00 KST)에 자동 만료됩니다. Cloud SQL 연결 자격(`roles/cloudsql.client`)은 주지 않습니다.
+- 접속 길은 배스천 하나입니다(`bastion_users`에 있어야 함). 배스천에는 psql이 없으므로, 내 PC → 배스천 SSH 터널 → 클러스터의 `cloud-sql-proxy`로 이어 내 PC의 psql로 접속합니다.
+  1. 내 PC 터미널 A: `gcloud compute ssh news-rec-bastion --zone asia-northeast3-a --tunnel-through-iap --project final-project-513508 -- -L 5433:127.0.0.1:5433`
+  2. 1번으로 열린 배스천 셸: `kubectl -n airflow port-forward svc/cloud-sql-proxy 5433:5432`
+  3. 내 PC 터미널 B: `PGPASSWORD="$(gcloud secrets versions access latest --secret=news-db-backend-dev-password)" psql "host=127.0.0.1 port=5433 dbname=newsdb user=news_backend_dev"`
+  - port-forward는 파드로 직접 들어가므로 `airflow` 네임스페이스만 허용하는 NetworkPolicy와 관계없이 닿습니다 **[확인 필요: 첫 접속에서 확인]**. 클러스터가 켜져 있어야 합니다.
+- 적용 순서: `terraform apply`(Secret 껍데기·권한) → 비밀번호 값 넣기(아래) → V11 적용 뒤 V13 적용(파일 머리말 명령).
+```bash
+PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secrets versions add news-db-backend-dev-password --data-file=-; unset PW
+```
+- 만료 뒤 정리: V13 머리말의 "만료 정리" SQL(첫 줄 `GRANT news_backend_dev TO postgres;` 필수, Cloud SQL의 postgres는 슈퍼유저가 아님)로 로그인 계정만 지우고(표는 남음), `backend_dev_users = []`로 apply해서 만료된 바인딩을 지웁니다.
+- 배스천 권한은 만료가 없고 범위가 넓습니다(클러스터 접근 포함). 이번 계정을 위해 `bastion_users`에 **새로 추가한** 사람이면 만료 정리 때 `bastion_users`에서도 빼고 apply합니다.
+
 ## 비용과 끄는 법 (공식 가격 계산기로 확인 필요)
 - **노드(VM)는 켜져 있는 시간만큼 과금**됩니다. 노드가 0개이면 노드 요금이 없습니다. 한 구역(zonal) 클러스터의 관리비는 월 무료 혜택 대상으로 알려져 있습니다(**[확인 필요]**).
 - Cloud SQL(db-g1-small)과 배스천(e2-micro)은 켜져 있는 동안 계속 과금됩니다. 배스천의 외부 IP는 **임시 IP**라서 VM을 중지하면 IP 요금도 나오지 않습니다(고정 IP는 중지해도 요금이 나오기 때문에 쓰지 않습니다).
@@ -136,7 +152,7 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 - 제외 기간은 **92일 동안 최소 48시간**의 유지보수 시간을 남겨야 합니다(이번 제외는 약 21일).
 - **심각한 보안 취약점**은 GKE가 정책을 무시하고 진행할 수 있고, **지원 종료** 시점에는 자동 업그레이드가 일어납니다. 노드 **자동 복구(auto-repair)** 는 시간대·제외와 별개로 동작합니다.
 
-적용(WSL, `terraform/envs/dev`): 원칙은 PR #48·#51이 main에 들어가 main의 `plan` 차이가 이 변경뿐일 때 적용하는 것입니다. 그 전에는 main 전체 `plan`이 두 PR의 리소스를 지우려 하므로(12/8 plan: 12 destroy) 반드시 클러스터만 대상으로 봅니다.
+적용(WSL, `terraform/envs/dev`): 원칙은 PR #48·#51이 main에 들어가 main의 `plan` 차이가 이 변경뿐일 때 적용하는 것입니다. 그 전에는 main 전체 `plan`이 두 PR의 리소스를 지우려 하므로(12/8 plan: 12 destroy) 반드시 클러스터만 대상으로 봅니다. 두 PR은 12/12에 main에 머지되었으므로, 이제는 전체 `plan`에서 destroy가 0인지 먼저 확인하고 적용합니다.
 
 ```bash
 terraform plan -target=google_container_cluster.main
