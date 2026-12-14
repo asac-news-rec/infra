@@ -22,10 +22,12 @@
 프로젝트 ID `final-project-513508`이 `values.yaml`에 직접 들어 있습니다: 이미지 주소 3곳(`images.airflow`, `images.gitSync`, `postgresql.image`), 서비스 계정 주석 3곳(`scheduler`, `triggerer`, `apiServer`), 로그 버킷 주소(`config.logging.remote_base_log_folder`), env의 `GCS_BUCKET`·`GOOGLE_CLOUD_PROJECT`. 이 문서의 명령에 있는 프로젝트 ID와 `airflow-task` 주석도 함께 바꿉니다.
 
 ## 알고 쓰는 위험 (후속 이슈에서 줄임)
-- **[이슈 #130 전까지] Airflow `helm upgrade`는 서명 키 유지 스크립트(post-renderer)와 함께만 실행합니다.** 차트 1.22.0은 JWT·API 서명 키를 고정 Secret으로 주지 않으면 렌더링할 때마다 새 키를 만듭니다(`randAlphaNum`). 그냥 `helm upgrade`를 하면 키가 바뀌어, 교체되는 동안 부품끼리 서명이 맞지 않아 작업이 실패합니다(12/14 09:50~09:55 내보내기 실패). 12/14에는 세호 님이 베스천에서 기존 키를 다시 쓰게 하는 `keep-airflow-signing-keys`를 `--post-renderer`로 붙여 적용했습니다. 스크립트(1,342바이트)는 12/14 14:43(KST) 베스천 `~/airflow-post-renderer/keep-airflow-signing-keys`(주현 계정 홈)로 복사했습니다. 원본은 세호 님 계정의 임시 폴더 `/tmp/asac-airflow-3fe3ee7.KcVZJs/`에 있어 재부팅하면 사라질 수 있습니다. 32자 이상 무작위 문자열 검사(`grep -nE '[A-Za-z0-9+/=]{32,}'`)에서 걸린 줄이 없어 서명 키 값이 직접 들어 있지 않은 것으로 봅니다. 저장소에는 아직 넣지 않았습니다. 고정 Secret(`jwtSecretName`, `apiSecretKeySecretName`)으로 옮기는 일은 이슈 #130(발표 후)입니다.
-  - 지금 쓰는 교체 명령(베스천, post-renderer가 있는 폴더에서. `<새 태그>`·`<새 digest>`는 빌드·push 출력 값으로 바꿉니다):
+- **[이슈 #130 전까지] Airflow `helm upgrade`는 서명 키 유지 스크립트(post-renderer)와 함께만 실행합니다.** 차트 1.22.0은 JWT·API 서명 키를 고정 Secret으로 주지 않으면 렌더링할 때마다 새 키를 만듭니다(`randAlphaNum`). 그냥 `helm upgrade`를 하면 키가 바뀌어, 교체되는 동안 부품끼리 서명이 맞지 않아 작업이 실패합니다(12/14 09:50~09:55 내보내기 실패). 12/14에는 세호 님이 베스천에서 기존 키를 다시 쓰게 하는 `keep-airflow-signing-keys`를 `--post-renderer`로 붙여 적용했습니다. 원본은 세호 님 계정의 임시 폴더 `/tmp/asac-airflow-3fe3ee7.KcVZJs/`(재부팅하면 사라질 수 있음)에 있었고, 12/14 같은 내용(1,342바이트)을 저장소와 베스천 홈 폴더에 옮겼습니다(아래 두 줄). 32자 이상 무작위 문자열 검사(`grep -nE '[A-Za-z0-9+/=]{32,}'`)에서 걸린 줄이 없고, 내용을 읽어 키 값을 클러스터에서 읽어 오는 방식임을 확인했습니다. 고정 Secret(`jwtSecretName`, `apiSecretKeySecretName`)으로 옮기는 일은 이슈 #130(발표 후)입니다.
+  - 스크립트: `helm/airflow/keep-airflow-signing-keys`(세호 님 작성, 12/14 베스천 사본을 그대로 옮김). helm이 만든 설치 내용(manifest)을 받아, 서명 키 Secret 두 개(`airflow-jwt-secret`, `airflow-api-secret-key`)의 값만 **지금 클러스터에 있는 값**으로 바꿔 끼웁니다. 키 값은 실행할 때 `kubectl get secret`으로 읽으며 파일에는 들어 있지 않습니다. 기대한 Secret이 없거나 형식이 다르면 멈춥니다(`sys.exit`). 베스천에 `python3`, PyYAML, `kubectl`이 있어야 합니다.
+  - 베스천 사본: `~/airflow-post-renderer/keep-airflow-signing-keys`(12/14 14:43 장주현 계정 홈, 소유자 본인·권한 700). 다른 사람은 저장소 파일을 자기 홈에 복사해 `chmod 700`으로 씁니다.
+  - 지금 쓰는 교체 명령(베스천 기본 helm v3.22.1, 12/14 확인. `<새 태그>`·`<새 digest>`는 빌드·push 출력 값으로 바꿉니다):
     ```bash
-    ./linux-amd64/helm upgrade airflow ./airflow-1.22.0.tgz -n airflow --reuse-values --set-string images.airflow.tag=<새 태그> --set-string images.airflow.digest=<새 digest> --post-renderer ./keep-airflow-signing-keys --atomic --wait --timeout 15m
+    helm upgrade airflow apache-airflow/airflow --version 1.22.0 -n airflow --reuse-values --set-string images.airflow.tag=<새 태그> --set-string images.airflow.digest=<새 digest> --post-renderer ~/airflow-post-renderer/keep-airflow-signing-keys --atomic --wait --timeout 15m
     ```
   - digest를 모르면 `--set-string images.airflow.digest=`로 비웁니다. 태그만 바꾸면 남아 있는 digest가 우선해 오류 없이 옛 이미지가 계속 돕니다.
   - 교체 뒤 확인: `kubectl get pod airflow-scheduler-0 -n airflow -o jsonpath='{.status.containerStatuses[*].imageID}'`의 sha256이 새 digest와 같은지 봅니다.
@@ -169,7 +171,7 @@ helm -n airflow uninstall airflow
   - Helm 이력(`helm history`, UTC → KST): REVISION 15 첫 시도(실패) → 16 10:02:23 「Rollback to 14」(자동 롤백) → 17 10:04:51 시작·10:16:30 완료 → 18 10:16:46 시작·10:18:40 완료(deployed).
   - 운영 값 대조(12/14 14:41, 장주현, `helm get values airflow -n airflow`): `tag: 3.2.2-logging-3fe3ee7`, `digest: sha256:b1f0dbf2…4b5a0`, apiServer `failureThreshold: 18`이 이 저장소 `values.yaml`과 같습니다(같이 나온 `tag: v4.4.2`는 git-sync 이미지, `failureThreshold` 5·30은 스케줄러 livenessProbe·startupProbe로 저장소 값과 같음).
   - 확인(세호 님): 원본 JSON이 남은 줄 4,336건(09:51~09:52, 노출 2,100 + 행동 2,236) → 276건. 10:21:08 기준 비운 줄은 10,207건(노출 5,020 + 행동 5,187, 교체 중 새로 들어온 로그 포함). 표본 30건이 DB와 GCS에 같은 이벤트 ID로 있고 GCS 파일 SHA-256이 DB 기록과 일치.
-  - 되돌리기: 이미지를 `3.2.2-logging-5aaeeca`로 되돌린 뒤(위 첫 명령에서 태그를 `3.2.2-logging-5aaeeca`로, digest를 빈 값으로 바꾸고 post-renderer는 그대로 붙입니다. `helm rollback`은 예전 리비전에 저장된 서명 키를 다시 쓰므로 지금 키와 달라질 수 있어 이슈 #130 전에는 쓰지 않습니다) DB 권한 V5를 REVOKE합니다(순서는 `sql/behavior_logs/README.md`). 이미 비운 원본 JSON은 되돌아오지 않고 GCS에 있습니다.
+  - 되돌리기: 이미지를 `3.2.2-logging-5aaeeca`로 되돌린 뒤(「알고 쓰는 위험」 첫 항목의 지금 쓰는 교체 명령에서 태그를 `3.2.2-logging-5aaeeca`로 바꾸고 digest는 `--set-string images.airflow.digest=`로 비웁니다. `helm rollback`은 예전 리비전에 저장된 서명 키를 다시 쓰므로 지금 키와 달라질 수 있어 이슈 #130 전에는 쓰지 않습니다) DB 권한 V5를 REVOKE합니다(순서는 `sql/behavior_logs/README.md`). 이미 비운 원본 JSON은 되돌아오지 않고 GCS에 있습니다.
 
   ```bash
   # 베스천 /tmp/asac-airflow-3fe3ee7.KcVZJs 에서 실행(세호 님 기록)

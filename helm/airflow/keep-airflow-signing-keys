@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+import json
+import re
+import subprocess
+import sys
+import yaml
+
+keys = {"airflow-jwt-secret": "jwt-secret", "airflow-api-secret-key": "api-secret-key"}
+objects = json.loads(subprocess.check_output(["kubectl", "-n", "airflow", "get", "secret", *keys, "-o", "json"]))
+existing = {x["metadata"]["name"]: x["data"] for x in objects["items"]}
+if set(existing) != set(keys):
+    sys.exit("Expected two Airflow signing secrets")
+manifest = sys.stdin.read()
+parts = re.split(r"(?m)(^---[ \t]*\n)", manifest)
+seen = set()
+for i in range(0, len(parts), 2):
+    obj = yaml.safe_load(parts[i])
+    if not isinstance(obj, dict) or obj.get("kind") != "Secret":
+        continue
+    name = obj.get("metadata", {}).get("name")
+    if name not in keys:
+        continue
+    key = keys[name]
+    val = existing[name][key]
+    if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", val) or name in seen:
+        sys.exit("Unexpected Airflow signing-secret data")
+    pat = rf'(?m)^(  {re.escape(key)}: )["\x27]?[A-Za-z0-9+/=]+["\x27]?[ \t]*$'
+    parts[i], count = re.subn(pat, lambda match: match[1] + json.dumps(val), parts[i])
+    if count != 1:
+        sys.exit("Unexpected Airflow signing-secret manifest")
+    seen.add(name)
+if seen != set(keys):
+    sys.exit("Expected two rendered Airflow signing secrets")
+sys.stdout.write("".join(parts))
