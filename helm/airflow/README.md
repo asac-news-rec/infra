@@ -23,6 +23,12 @@
 
 ## 알고 쓰는 위험 (후속 이슈에서 줄임)
 - **[이슈 #130 전까지] Airflow `helm upgrade`는 서명 키 유지 스크립트(post-renderer)와 함께만 실행합니다.** 차트 1.22.0은 JWT·API 서명 키를 고정 Secret으로 주지 않으면 렌더링할 때마다 새 키를 만듭니다(`randAlphaNum`). 그냥 `helm upgrade`를 하면 키가 바뀌어, 교체되는 동안 부품끼리 서명이 맞지 않아 작업이 실패합니다(12/14 09:50~09:55 내보내기 실패). 12/14에는 세호 님이 베스천에서 기존 키를 다시 쓰게 하는 `keep-airflow-signing-keys`를 `--post-renderer`로 붙여 적용했습니다. 이 스크립트는 아직 저장소에 없습니다(받으면 함께 기록). 고정 Secret(`jwtSecretName`, `apiSecretKeySecretName`)으로 옮기는 일은 이슈 #130(발표 후)입니다.
+  - 지금 쓰는 교체 명령(베스천, post-renderer가 있는 폴더에서. `<새 태그>`·`<새 digest>`는 빌드·push 출력 값으로 바꿉니다):
+    ```bash
+    ./linux-amd64/helm upgrade airflow ./airflow-1.22.0.tgz -n airflow --reuse-values --set-string images.airflow.tag=<새 태그> --set-string images.airflow.digest=<새 digest> --post-renderer ./keep-airflow-signing-keys --atomic --wait --timeout 15m
+    ```
+  - digest를 모르면 `--set-string images.airflow.digest=`로 비웁니다. 태그만 바꾸면 남아 있는 digest가 우선해 오류 없이 옛 이미지가 계속 돕니다.
+  - 교체 뒤 확인: `kubectl get pod airflow-scheduler-0 -n airflow -o jsonpath='{.status.containerStatuses[*].imageID}'`의 sha256이 새 digest와 같은지 봅니다.
 - **DB 접속 문자열이 모든 Airflow 컨테이너에 들어갑니다.** `secret` 값은 차트가 scheduler뿐 아니라 api-server, dag-processor, triggerer, 초기화 Job에도 넣습니다. 실제로 쓰는 것은 내보내기 DAG가 도는 scheduler뿐입니다. 계정 `logging_airflow`는 `behavior_logs`의 로그 읽기·내보내기 기록·오래된 로그 삭제만 할 수 있고, 클러스터 접속은 베스천으로만 되므로 지금은 받아들입니다. scheduler에만 넣는 방식(컴포넌트별 env) 또는 Secret backend는 후속 이슈에서 검토합니다.
 - **scheduler, triggerer, api-server, 작업 Pod(`airflow-task`)가 같은 GCP 서비스 계정 `airflow`를 씁니다.** 그래서 화면만 보여 주는 api-server와, DAG 작성자가 띄우는 작업 Pod도 행동 로그 버킷 쓰기·삭제, BigQuery 편집, Secret 읽기 같은 권한을 똑같이 가집니다. DAG는 data-ml-pipeline main에 리뷰를 거쳐 머지된 것만 돌기 때문에 지금은 받아들입니다. 역할별로 계정을 나누는 것(api-server는 로그 버킷 읽기만)은 후속 이슈에서 검토합니다.
 
@@ -77,7 +83,7 @@
   kubectl -n airflow annotate serviceaccount airflow-task iam.gke.io/gcp-service-account=airflow@<프로젝트-ID>.iam.gserviceaccount.com
   ```
 - 시험(11/17 16:07): 스케줄러 파드에서 `raw-logs`의 `served/` 경로 생성·읽기·삭제 성공, 허용 밖 경로는 403.
-- **`helm upgrade`할 때 베스천의 값 파일이 오래되었을 수 있습니다.** 11/17에는 베스천의 `~/airflow-values.yaml`이 실제 설치 값과 달라 `updates to statefulset spec ... forbidden`이 났습니다. 저장소의 `helm/airflow/values.yaml`을 베스천에 복사해 쓰거나, 일부만 바꿀 때는 `--reuse-values --set <키>=<값>`으로 실제 설치된 값을 재사용합니다.
+- (12/14 이후: `helm upgrade`는 「알고 쓰는 위험」 첫 항목의 post-renderer 절차로만) **`helm upgrade`할 때 베스천의 값 파일이 오래되었을 수 있습니다.** 11/17에는 베스천의 `~/airflow-values.yaml`이 실제 설치 값과 달라 `updates to statefulset spec ... forbidden`이 났습니다. 저장소의 `helm/airflow/values.yaml`을 베스천에 복사해 쓰거나, 일부만 바꿀 때는 `--reuse-values --set <키>=<값>`으로 실제 설치된 값을 재사용합니다.
 
 ## 2026-11-17 변경: 로그를 GCS에 저장(이슈 #50)
 - 작업 로그는 버킷 `final-project-513508-airflow-logs`의 `logs/` 아래에 저장됩니다(Terraform `airflow-logs.tf`, 60일 뒤 자동 삭제). `values.yaml`의 `config.logging`과 `apiServer` 서비스 계정 주석이 이 설정입니다.
@@ -103,16 +109,19 @@
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.repository=asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/airflow --set images.airflow.tag=3.2.2-logging-8bacd79 --set-json 'secret=[{"envName":"LOGGING_DATABASE_URL","secretName":"logging-airflow-database-url","secretKey":"LOGGING_DATABASE_URL"}]' --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
 - 확인(11/18 11:18): 스케줄러 파드의 이미지가 `3.2.2-logging-8bacd79`이고, 스케줄러 컨테이너에서 `psycopg.connect(os.environ["LOGGING_DATABASE_URL"])`로 접속해 `('logging_airflow', 'behavior_logs')`가 나오는 것을 확인했습니다. `airflow dags list-import-errors`는 `No data found`입니다.
 - 11/24 추가: 내보내기 코드(`logging_service/interval_export.py`)가 `os.environ["GCS_BUCKET"]`, `os.environ["GOOGLE_CLOUD_PROJECT"]`를 그대로 읽는데 REVISION 8까지 두 값이 없었습니다(스케줄러 컨테이너 `env`와 `helm get values`로 확인). 비밀 값이 아니라서 `values.yaml`의 `env`로 넣고 11/24 11:25(KST)에 아래로 적용했습니다(REVISION 9). 적용 전에는 `env` 칸이 비어 있어 덮어쓴 값이 없습니다.
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set-json 'env=[{"name":"GCS_BUCKET","value":"final-project-513508-raw-logs"},{"name":"GOOGLE_CLOUD_PROJECT","value":"final-project-513508"}]' --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
   확인: `sts/airflow-scheduler`, `deploy/airflow-dag-processor`에서 `env | grep -E "GCS_BUCKET|GOOGLE_CLOUD_PROJECT"`로 두 줄이 나옵니다. 스케줄러는 Deployment가 아니라 StatefulSet이라 `deploy/airflow-scheduler`로는 찾을 수 없습니다. 이미 `env`에 값이 있는 상태에서 `--set-json 'env=[...]'`를 쓰면 목록 전체가 바뀌므로 기존 값을 함께 넣습니다.
 - 11/25 추가: 내보내기 DAG(`export_behavior_logs.py`)는 `BEHAVIOR_EXPORT_CRON`이 없으면 자동 실행하지 않고, `catchup=True`라 `BEHAVIOR_EXPORT_START`부터 밀린 구간을 채웁니다. 세호 님 요청대로 첫 내보내기는 prune 없이 스케줄러 Pod에서 `export_interval(2026-11-24T01:00Z, 2026-11-25T01:45Z)`만 직접 실행하고(job 4개, served 120·actions 13), DB·GCS 건수와 ID 대조 뒤 11/25 15:1x(KST)에 아래로 적용했습니다(REVISION 10). 백업은 베스천 `~/airflow-values-rev9.yaml`.
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set-json 'env=[{"name":"GCS_BUCKET","value":"final-project-513508-raw-logs"},{"name":"GOOGLE_CLOUD_PROJECT","value":"final-project-513508"},{"name":"BEHAVIOR_EXPORT_CRON","value":"*/5 * * * *"},{"name":"BEHAVIOR_EXPORT_START","value":"2026-11-25T01:45:00Z"}]' --timeout 10m
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
   확인: 스케줄러·dag-processor에서 `printenv`로 네 값, `airflow dags unpause export_behavior_logs` 뒤 01:45Z부터 5분 구간이 차례로 success(16:16에 07:10Z까지 따라잡음). 각 실행의 prune은 내보냈고 받은 지 24시간 지난 기록만 지웁니다. 되돌리기는 `helm rollback airflow 9 -n airflow` 후 DAG pause(11/25 당시 기준. 이슈 #130 전에는 post-renderer 없이 실행하지 않습니다. 위 「알고 쓰는 위험」 첫 항목 참고).
 - `logging_airflow`의 테이블 권한(`airflow-grants.sql`)은 FastAPI가 `behavior_logging` 스키마를 만든 뒤 관리자 계정으로 적용합니다(프런트 레포 `services/logging-server/sql/airflow-grants.sql`).
 
@@ -137,18 +146,21 @@ helm -n airflow uninstall airflow
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-b84398c --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
 
 - 12/1 추가(이슈 #91, frontend #72·#73): 세호 님 로깅 병목 2차 개선 코드를 frontend `c539a07`로 올렸습니다. 새 표 `inbox_counts`(로그 건수 장부)를 트리거가 고치므로, Airflow의 오래된 로그 삭제(prune)가 막히지 않게 먼저 `logging_airflow`에 SELECT·UPDATE를 줬습니다(11:21, `sql/behavior_logs/V4__inbox_counts_grant.sql`, PR #68). 새 의존성 `psycopg-pool`은 Airflow 경로(`interval_export` → `postgres.py`)에서 불러오지 않아 이미지에 넣지 않았습니다. 이미지 digest `sha256:20853535…`, 13:14(KST) 적용(REVISION 12), 백업은 베스천 `~/airflow-values-before-c539a07.yaml`. 확인: 스케줄러 이미지 태그, `import logging_service.interval_export` ok, 교체 뒤 내보내기 13:30·13:35 success.
 
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-c539a07 --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
 
 - 12/2 추가(이슈 #97, frontend #81 `5aaeeca`): 세호 님이 로깅 DB를 스키마 v2로 바꾸면서(`inbox_counts` 표·트리거 삭제, `schema_version` 2) 로깅 서버는 자동 배포됐지만 Airflow는 `c539a07` 그대로라, 옛 코드의 버전 검사(1만 허용)에 걸려 13:30(KST)부터 내보내기가 `UNSUPPORTED_POSTGRES_SCHEMA_VERSION`으로 실패했습니다. Airflow 경로(`interval_export` → `exporter`·`gcs`·`postgres`)에 새 의존성이 없어 같은 Dockerfile로 `3.2.2-logging-5aaeeca`를 빌드했습니다(digest `sha256:a3d4fc7c…6bdfb`, 빌드 뒤 이미지 안 코드가 v2인지 확인). 14:06(KST) 적용(REVISION 13), 백업은 베스천 `~/airflow-values-before-5aaeeca.yaml`. 확인: 스케줄러 이미지 태그, 교체 뒤 첫 내보내기 14:11 success, 실패 구간을 `airflow tasks clear export_behavior_logs -s 2026-12-02T04:00:00+00:00 -e <지금> --only-failed -y`로 다시 실행해 13:25~14:15 전부 success. 다시 돈 구간은 로그가 없어 `rows=0 jobs=0`(GCS 파일은 로그가 있는 구간만 생김). **되돌리기 주의**: DB가 v2라 옛 이미지(`c539a07` 이전)로 돌아가면 같은 오류가 납니다. 문제가 생기면 새 이미지를 고쳐 올립니다.
 
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-5aaeeca --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
 
 - 12/14 추가(이슈 #129, frontend #98 `3fe3ee7`): 세호 님의 로깅 정리 코드로 올렸습니다. 내보내기 DAG가 GCS에 올린 기록의 원본 JSON(`canonical_json`)을 빈 값으로 비워, 로깅 서버의 수집 상한(원본 JSON이 남은 10만 건)에 걸리지 않게 합니다.
   - 순서: ① DB 권한 V5(`sql/behavior_logs/V5__canonical_json_update_grant.sql`, 09:48:58 KST 재적용, 장주현) → ② 이미지 빌드·푸시(장주현, 같은 Dockerfile, digest `sha256:b1f0dbf20cf431f71f23fbeb51465311bcbf0a6dfec82d82d88ec95972f4b5a0`) → ③ Helm 적용(세호 님, 베스천).
