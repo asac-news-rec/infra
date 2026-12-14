@@ -22,6 +22,7 @@
 프로젝트 ID `final-project-513508`이 `values.yaml`에 직접 들어 있습니다: 이미지 주소 3곳(`images.airflow`, `images.gitSync`, `postgresql.image`), 서비스 계정 주석 3곳(`scheduler`, `triggerer`, `apiServer`), 로그 버킷 주소(`config.logging.remote_base_log_folder`), env의 `GCS_BUCKET`·`GOOGLE_CLOUD_PROJECT`. 이 문서의 명령에 있는 프로젝트 ID와 `airflow-task` 주석도 함께 바꿉니다.
 
 ## 알고 쓰는 위험 (후속 이슈에서 줄임)
+- **[이슈 #130 전까지] Airflow `helm upgrade`는 서명 키 유지 스크립트(post-renderer)와 함께만 실행합니다.** 차트 1.22.0은 JWT·API 서명 키를 고정 Secret으로 주지 않으면 렌더링할 때마다 새 키를 만듭니다(`randAlphaNum`). 그냥 `helm upgrade`를 하면 키가 바뀌어, 교체되는 동안 부품끼리 서명이 맞지 않아 작업이 실패합니다(12/14 09:50~09:55 내보내기 실패). 12/14에는 세호 님이 베스천에서 기존 키를 다시 쓰게 하는 `keep-airflow-signing-keys`를 `--post-renderer`로 붙여 적용했습니다. 이 스크립트는 아직 저장소에 없습니다(받으면 함께 기록). 고정 Secret(`jwtSecretName`, `apiSecretKeySecretName`)으로 옮기는 일은 이슈 #130(발표 후)입니다.
 - **DB 접속 문자열이 모든 Airflow 컨테이너에 들어갑니다.** `secret` 값은 차트가 scheduler뿐 아니라 api-server, dag-processor, triggerer, 초기화 Job에도 넣습니다. 실제로 쓰는 것은 내보내기 DAG가 도는 scheduler뿐입니다. 계정 `logging_airflow`는 `behavior_logs`의 로그 읽기·내보내기 기록·오래된 로그 삭제만 할 수 있고, 클러스터 접속은 베스천으로만 되므로 지금은 받아들입니다. scheduler에만 넣는 방식(컴포넌트별 env) 또는 Secret backend는 후속 이슈에서 검토합니다.
 - **scheduler, triggerer, api-server, 작업 Pod(`airflow-task`)가 같은 GCP 서비스 계정 `airflow`를 씁니다.** 그래서 화면만 보여 주는 api-server와, DAG 작성자가 띄우는 작업 Pod도 행동 로그 버킷 쓰기·삭제, BigQuery 편집, Secret 읽기 같은 권한을 똑같이 가집니다. DAG는 data-ml-pipeline main에 리뷰를 거쳐 머지된 것만 돌기 때문에 지금은 받아들입니다. 역할별로 계정을 나누는 것(api-server는 로그 버킷 읽기만)은 후속 이슈에서 검토합니다.
 
@@ -146,6 +147,21 @@ helm -n airflow uninstall airflow
 
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-5aaeeca --timeout 10m --wait
+  ```
+
+- 12/14 추가(이슈 #129, frontend #98 `3fe3ee7`): 세호 님의 로깅 정리 코드로 올렸습니다. 내보내기 DAG가 GCS에 올린 기록의 원본 JSON(`canonical_json`)을 빈 값으로 비워, 로깅 서버의 수집 상한(원본 JSON이 남은 10만 건)에 걸리지 않게 합니다.
+  - 순서: ① DB 권한 V5(`sql/behavior_logs/V5__canonical_json_update_grant.sql`, 09:48:58 KST 재적용, 장주현) → ② 이미지 빌드·푸시(장주현, 같은 Dockerfile, digest `sha256:b1f0dbf20cf431f71f23fbeb51465311bcbf0a6dfec82d82d88ec95972f4b5a0`) → ③ Helm 적용(세호 님, 베스천).
+  - 09:54:16 첫 시도는 새 API 서버가 시작 점검 시간(차트 기본 10초 x 6회) 안에 준비되지 못해 `--atomic`으로 자동 롤백됐습니다. 이 교체 중 서명 키가 바뀌어 09:50~09:55 내보내기가 실패했고, 다시 실행해 성공했습니다.
+  - 10:04:49 기존 서명 키를 유지하는 post-renderer를 붙여 다시 시도, 10:16:30 이미지 교체 완료(REVISION 17). 이어서 API 서버 `startupProbe.failureThreshold`를 6 → 18로 늘려 10:18:40 반영(REVISION 18). 이 두 값이 이 PR의 `values.yaml`입니다.
+  - 확인(세호 님): 원본 JSON이 남은 줄 4,336건(09:51~09:52, 노출 2,100 + 행동 2,236) → 276건. 10:21:08 기준 비운 줄은 10,207건(노출 5,020 + 행동 5,187, 교체 중 새로 들어온 로그 포함). 표본 30건이 DB와 GCS에 같은 이벤트 ID로 있고 GCS 파일 SHA-256이 DB 기록과 일치.
+  - 되돌리기: 이미지를 `3.2.2-logging-5aaeeca`로 되돌린 뒤(위 첫 명령에서 태그를 `3.2.2-logging-5aaeeca`로, digest를 빈 값으로 바꾸고 post-renderer는 그대로 붙입니다. `helm rollback`은 예전 리비전에 저장된 서명 키를 다시 쓰므로 지금 키와 달라질 수 있어 이슈 #130 전에는 쓰지 않습니다) DB 권한 V5를 REVOKE합니다(순서는 `sql/behavior_logs/README.md`). 이미 비운 원본 JSON은 되돌아오지 않고 GCS에 있습니다.
+
+  ```bash
+  # 베스천 /tmp/asac-airflow-3fe3ee7.KcVZJs 에서 실행(세호 님 기록)
+  # 10:04:49~10:16:30 이미지 교체 (REVISION 17)
+  ./linux-amd64/helm upgrade airflow ./airflow-1.22.0.tgz -n airflow --reuse-values --set-string images.airflow.tag=3.2.2-logging-3fe3ee7 --set-string images.airflow.digest=sha256:b1f0dbf20cf431f71f23fbeb51465311bcbf0a6dfec82d82d88ec95972f4b5a0 --post-renderer ./keep-airflow-signing-keys --atomic --wait --timeout 15m
+  # 10:16:44~10:18:40 시작 점검 설정 반영 (REVISION 18)
+  ./linux-amd64/helm upgrade airflow ./airflow-1.22.0.tgz -n airflow --reuse-values --set apiServer.startupProbe.failureThreshold=18 --post-renderer ./keep-airflow-signing-keys --no-hooks --atomic --wait --timeout 8m
   ```
 
 ## 2026-12-09 변경: Airflow 상주 부품 자원 예약과 스케줄러 HTTP 점검 (이슈 #115)
