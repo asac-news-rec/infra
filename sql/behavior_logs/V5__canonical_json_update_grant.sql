@@ -1,0 +1,11 @@
+-- 로깅 정리(frontend PR #98, 커밋 3fe3ee7) 운영 반영 (infra 이슈 #129).
+-- Airflow 내보내기 DAG가 GCS에 올린 기록의 원본 JSON(canonical_json)을 빈 값으로 비운다(prune).
+-- 로깅 서버의 수집 상한 10만 건은 canonical_json<>''인 줄만 세므로, 이 정리가 돌아야 상한에 걸리지 않는다.
+-- 표 전체가 아니라 canonical_json 열 하나만 UPDATE할 수 있게 열 단위로 준다(최소 권한).
+-- 원본: 세호 님 요청(12/14), frontend services/logging-server/sql/airflow-grants.sql.
+-- 실행: logging_api(표 소유자), psql. postgres로 실행하면 경고만 남고 적용되지 않는다.
+-- 2026-12-14 09:46:20 KST 적용 → 09:46:26 되돌리기 명령을 잘못 함께 실행(REVOKE) → 09:48:58 다시 적용.
+-- 09:49:02 확인: has_column_privilege('logging_airflow', 'behavior_logging.served_records', 'canonical_json', 'UPDATE') t,
+--                action_records도 t.
+-- 되돌리기는 README의 V5 항목 순서를 따른다(이미지를 먼저 되돌린 뒤 REVOKE).
+GRANT UPDATE (canonical_json) ON behavior_logging.served_records, behavior_logging.action_records TO logging_airflow;

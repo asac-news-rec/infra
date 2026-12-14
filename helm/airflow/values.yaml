@@ -15,9 +15,13 @@ redis:
 images:
   airflow:
     # 기본 Airflow 3.2.2에 프런트 레포의 logging_service와 의존성을 더한 이미지(docker/airflow/Dockerfile).
-    # 태그 끝 7자리는 프런트 레포 커밋 SHA다(지금 5aaeeca = frontend #81, 로깅 DB 스키마 v2). 같은 태그를 덮어쓰지 않고 새 태그를 쓴다.
+    # 태그 끝 7자리는 프런트 레포 커밋 SHA다(지금 3fe3ee7 = frontend #98, 내보낸 기록의 원본 JSON 정리). 같은 태그를 덮어쓰지 않고 새 태그를 쓴다.
+    # digest를 적으면 차트가 tag보다 digest를 우선해 정확히 같은 이미지를 받는다(12/14 운영 REVISION 18과 같은 값, 이슈 #129).
+    # 태그를 바꿀 때는 digest도 새 값으로 바꾸거나 `--set-string images.airflow.digest=`로 비운다. 태그만 바꾸면 오류 없이 옛 이미지가 계속 돈다.
+    # 교체 뒤 확인: kubectl get pod airflow-scheduler-0 -n airflow -o jsonpath='{.status.containerStatuses[*].imageID}'의 sha256이 새 digest와 같은지 본다.
     repository: asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/airflow
-    tag: "3.2.2-logging-5aaeeca"
+    tag: "3.2.2-logging-3fe3ee7"
+    digest: "sha256:b1f0dbf20cf431f71f23fbeb51465311bcbf0a6dfec82d82d88ec95972f4b5a0"
   gitSync:
     # registry.k8s.io 이미지를 news-rec 저장소로 복사한 것(11/16).
     repository: asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/git-sync
@@ -115,6 +119,10 @@ apiServer:
   serviceAccount:
     annotations:
       iam.gke.io/gcp-service-account: airflow@final-project-513508.iam.gserviceaccount.com
+  # 새 API 서버가 준비되기까지 차트 기본(10초 x 6회 = 60초)보다 오래 걸려 12/14 첫 교체가 자동 롤백됐다.
+  # 허용 실패 횟수만 18회(약 180초)로 늘린다. 나머지(periodSeconds 10 등)는 차트 기본값(이슈 #129).
+  startupProbe:
+    failureThreshold: 18
   # 이슈 #115, 12/9 실측 12~39m·353Mi.
   resources:
     requests:

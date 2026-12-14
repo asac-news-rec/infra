@@ -10,6 +10,7 @@ Cloud SQL `news-rec-pg`의 데이터베이스 `behavior_logs`(로깅 DB)에 사�
 | V3 | `logging_readonly`에 `behavior_logging` 사용과 표 4개(served_records, action_records, export_jobs, export_members) SELECT | 세호 님 요청(11/25) | 2026-11-25 14:15 KST, 장주현 (logging_api 계정, psql -1) |
 | V4 | `logging_airflow`에 `inbox_counts`(로그 건수 장부) SELECT·UPDATE. 로깅 2차 개선(frontend #73)의 트리거 때문에 prune에 필요 | #91 | 2026-12-01 11:21 KST, 장주현 (logging_api 계정) |
 | (V4 무효) | 세호 님 스키마 v2 전환(frontend #81 `5aaeeca`)으로 `inbox_counts` 표·트리거가 삭제되어 V4 권한도 함께 사라짐. 우리가 실행한 SQL 없음. **V4를 다시 적용하지 않는다**(표가 없어 실패) | #97 | 2026-12-02 확인 |
+| V5 | `logging_airflow`에 served_records·action_records의 `canonical_json` 열 UPDATE(열 단위). 로깅 정리(frontend #98 `3fe3ee7`)에서 GCS에 올린 기록의 원본 JSON을 비우는 데 필요 | #129 | 2026-12-14 09:48:58 KST 재적용, 장주현 (logging_api 계정). 09:46:20 첫 적용 뒤 09:46:26 REVOKE를 잘못 실행해 다시 적용, 09:49:02 확인 t/t |
 
 ## 적용 방법 (WSL)
 
@@ -19,6 +20,13 @@ Cloud SQL `news-rec-pg`의 데이터베이스 `behavior_logs`(로깅 DB)에 사�
 3. `postgres`로 실행하면 테이블 권한이 경고만 남기고 적용되지 않는다(소유자가 아니므로). 적용 후 `has_table_privilege`로 확인한다.
 
 ## 되돌리기
+
+V5 되돌리기(순서 중요): 권한을 먼저 빼면 새 Airflow 이미지(`3fe3ee7`)의 정리 단계가 권한 오류로 실패합니다.
+1. Airflow 이미지를 `3.2.2-logging-5aaeeca`로 되돌립니다(`helm/airflow/README.md`의 12/14 항목, 서명 키 주의 포함).
+2. `logging_api`로 `REVOKE UPDATE (canonical_json) ON behavior_logging.served_records, behavior_logging.action_records FROM logging_airflow;`
+3. 확인: `has_column_privilege(... 'canonical_json', 'UPDATE')`가 f/f.
+- 이미 비운 `canonical_json` 값은 되돌아오지 않습니다. 원본은 GCS raw-logs 버킷에 있고, 12/14 표본 30건이 DB 기록의 SHA-256과 일치함을 세호 님이 확인했습니다.
+- 주의: 적용 명령과 되돌리기 명령을 한 번에 붙여 넣지 않습니다(12/14 실제로 함께 실행돼 다시 적용함).
 
 V4 되돌리기: 12/2 스키마 v2 전환으로 `inbox_counts`가 없어져 되돌릴 것이 없습니다(#97).
 

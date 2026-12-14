@@ -22,6 +22,15 @@
 프로젝트 ID `final-project-513508`이 `values.yaml`에 직접 들어 있습니다: 이미지 주소 3곳(`images.airflow`, `images.gitSync`, `postgresql.image`), 서비스 계정 주석 3곳(`scheduler`, `triggerer`, `apiServer`), 로그 버킷 주소(`config.logging.remote_base_log_folder`), env의 `GCS_BUCKET`·`GOOGLE_CLOUD_PROJECT`. 이 문서의 명령에 있는 프로젝트 ID와 `airflow-task` 주석도 함께 바꿉니다.
 
 ## 알고 쓰는 위험 (후속 이슈에서 줄임)
+- **[이슈 #130 전까지] Airflow `helm upgrade`는 서명 키 유지 스크립트(post-renderer)와 함께만 실행합니다.** 차트 1.22.0은 JWT·API 서명 키를 고정 Secret으로 주지 않으면 렌더링할 때마다 새 키를 만듭니다(`randAlphaNum`). 그냥 `helm upgrade`를 하면 키가 바뀌어, 교체되는 동안 부품끼리 서명이 맞지 않아 작업이 실패합니다(12/14 09:50~09:55 내보내기 실패). 12/14에는 세호 님이 베스천에서 기존 키를 다시 쓰게 하는 `keep-airflow-signing-keys`를 `--post-renderer`로 붙여 적용했습니다. 원본은 세호 님 계정의 임시 폴더 `/tmp/asac-airflow-3fe3ee7.KcVZJs/`(재부팅하면 사라질 수 있음)에 있었고, 12/14 같은 내용(1,342바이트)을 저장소와 베스천 홈 폴더에 옮겼습니다(아래 두 줄). 32자 이상 무작위 문자열 검사(`grep -nE '[A-Za-z0-9+/=]{32,}'`)에서 걸린 줄이 없고, 내용을 읽어 키 값을 클러스터에서 읽어 오는 방식임을 확인했습니다. 고정 Secret(`jwtSecretName`, `apiSecretKeySecretName`)으로 옮기는 일은 이슈 #130(발표 후)입니다.
+  - 스크립트: `helm/airflow/keep-airflow-signing-keys`(세호 님 작성, 12/14 베스천 사본을 그대로 옮김). helm이 만든 설치 내용(manifest)을 받아, 서명 키 Secret 두 개(`airflow-jwt-secret`, `airflow-api-secret-key`)의 값만 **지금 클러스터에 있는 값**으로 바꿔 끼웁니다. 키 값은 실행할 때 `kubectl get secret`으로 읽으며 파일에는 들어 있지 않습니다. 기대한 Secret이 없거나 형식이 다르면 멈춥니다(`sys.exit`). 베스천에 `python3`, PyYAML, `kubectl`이 있어야 합니다.
+  - 베스천 사본: `~/airflow-post-renderer/keep-airflow-signing-keys`(12/14 14:43 장주현 계정 홈, 소유자 본인·권한 700). 다른 사람은 저장소 파일을 자기 홈에 복사해 `chmod 700`으로 씁니다.
+  - 지금 쓰는 교체 명령(베스천 기본 helm v3.22.1, 12/14 확인. `<새 태그>`·`<새 digest>`는 빌드·push 출력 값으로 바꿉니다):
+    ```bash
+    helm upgrade airflow apache-airflow/airflow --version 1.22.0 -n airflow --reuse-values --set-string images.airflow.tag=<새 태그> --set-string images.airflow.digest=<새 digest> --post-renderer ~/airflow-post-renderer/keep-airflow-signing-keys --atomic --wait --timeout 15m
+    ```
+  - digest를 모르면 `--set-string images.airflow.digest=`로 비웁니다. 태그만 바꾸면 남아 있는 digest가 우선해 오류 없이 옛 이미지가 계속 돕니다.
+  - 교체 뒤 확인: `kubectl get pod airflow-scheduler-0 -n airflow -o jsonpath='{.status.containerStatuses[*].imageID}'`의 sha256이 새 digest와 같은지 봅니다.
 - **DB 접속 문자열이 모든 Airflow 컨테이너에 들어갑니다.** `secret` 값은 차트가 scheduler뿐 아니라 api-server, dag-processor, triggerer, 초기화 Job에도 넣습니다. 실제로 쓰는 것은 내보내기 DAG가 도는 scheduler뿐입니다. 계정 `logging_airflow`는 `behavior_logs`의 로그 읽기·내보내기 기록·오래된 로그 삭제만 할 수 있고, 클러스터 접속은 베스천으로만 되므로 지금은 받아들입니다. scheduler에만 넣는 방식(컴포넌트별 env) 또는 Secret backend는 후속 이슈에서 검토합니다.
 - **scheduler, triggerer, api-server, 작업 Pod(`airflow-task`)가 같은 GCP 서비스 계정 `airflow`를 씁니다.** 그래서 화면만 보여 주는 api-server와, DAG 작성자가 띄우는 작업 Pod도 행동 로그 버킷 쓰기·삭제, BigQuery 편집, Secret 읽기 같은 권한을 똑같이 가집니다. DAG는 data-ml-pipeline main에 리뷰를 거쳐 머지된 것만 돌기 때문에 지금은 받아들입니다. 역할별로 계정을 나누는 것(api-server는 로그 버킷 읽기만)은 후속 이슈에서 검토합니다.
 
@@ -55,6 +64,7 @@
    ```bash
    helm upgrade --install airflow apache-airflow/airflow --version 1.22.0 --namespace airflow -f helm/airflow/values.yaml --timeout 10m
    ```
+   - 이미 설치된 클러스터에 다시 실행할 때 주의: 이슈 #130 전에는 post-renderer 없이 실행하지 않습니다(위 「알고 쓰는 위험」 첫 항목 참고).
 8. 확인합니다. 파드 5개(api-server, dag-processor, postgresql, scheduler, triggerer)가 모두 `Running`이어야 합니다.
    ```bash
    kubectl -n airflow get pods
@@ -75,7 +85,7 @@
   kubectl -n airflow annotate serviceaccount airflow-task iam.gke.io/gcp-service-account=airflow@<프로젝트-ID>.iam.gserviceaccount.com
   ```
 - 시험(11/17 16:07): 스케줄러 파드에서 `raw-logs`의 `served/` 경로 생성·읽기·삭제 성공, 허용 밖 경로는 403.
-- **`helm upgrade`할 때 베스천의 값 파일이 오래되었을 수 있습니다.** 11/17에는 베스천의 `~/airflow-values.yaml`이 실제 설치 값과 달라 `updates to statefulset spec ... forbidden`이 났습니다. 저장소의 `helm/airflow/values.yaml`을 베스천에 복사해 쓰거나, 일부만 바꿀 때는 `--reuse-values --set <키>=<값>`으로 실제 설치된 값을 재사용합니다.
+- (12/14 이후: `helm upgrade`는 「알고 쓰는 위험」 첫 항목의 post-renderer 절차로만) **`helm upgrade`할 때 베스천의 값 파일이 오래되었을 수 있습니다.** 11/17에는 베스천의 `~/airflow-values.yaml`이 실제 설치 값과 달라 `updates to statefulset spec ... forbidden`이 났습니다. 저장소의 `helm/airflow/values.yaml`을 베스천에 복사해 쓰거나, 일부만 바꿀 때는 `--reuse-values --set <키>=<값>`으로 실제 설치된 값을 재사용합니다.
 
 ## 2026-11-17 변경: 로그를 GCS에 저장(이슈 #50)
 - 작업 로그는 버킷 `final-project-513508-airflow-logs`의 `logs/` 아래에 저장됩니다(Terraform `airflow-logs.tf`, 60일 뒤 자동 삭제). `values.yaml`의 `config.logging`과 `apiServer` 서비스 계정 주석이 이 설정입니다.
@@ -101,17 +111,20 @@
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.repository=asia-northeast3-docker.pkg.dev/final-project-513508/news-rec/airflow --set images.airflow.tag=3.2.2-logging-8bacd79 --set-json 'secret=[{"envName":"LOGGING_DATABASE_URL","secretName":"logging-airflow-database-url","secretKey":"LOGGING_DATABASE_URL"}]' --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
 - 확인(11/18 11:18): 스케줄러 파드의 이미지가 `3.2.2-logging-8bacd79`이고, 스케줄러 컨테이너에서 `psycopg.connect(os.environ["LOGGING_DATABASE_URL"])`로 접속해 `('logging_airflow', 'behavior_logs')`가 나오는 것을 확인했습니다. `airflow dags list-import-errors`는 `No data found`입니다.
 - 11/24 추가: 내보내기 코드(`logging_service/interval_export.py`)가 `os.environ["GCS_BUCKET"]`, `os.environ["GOOGLE_CLOUD_PROJECT"]`를 그대로 읽는데 REVISION 8까지 두 값이 없었습니다(스케줄러 컨테이너 `env`와 `helm get values`로 확인). 비밀 값이 아니라서 `values.yaml`의 `env`로 넣고 11/24 11:25(KST)에 아래로 적용했습니다(REVISION 9). 적용 전에는 `env` 칸이 비어 있어 덮어쓴 값이 없습니다.
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set-json 'env=[{"name":"GCS_BUCKET","value":"final-project-513508-raw-logs"},{"name":"GOOGLE_CLOUD_PROJECT","value":"final-project-513508"}]' --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
   확인: `sts/airflow-scheduler`, `deploy/airflow-dag-processor`에서 `env | grep -E "GCS_BUCKET|GOOGLE_CLOUD_PROJECT"`로 두 줄이 나옵니다. 스케줄러는 Deployment가 아니라 StatefulSet이라 `deploy/airflow-scheduler`로는 찾을 수 없습니다. 이미 `env`에 값이 있는 상태에서 `--set-json 'env=[...]'`를 쓰면 목록 전체가 바뀌므로 기존 값을 함께 넣습니다.
 - 11/25 추가: 내보내기 DAG(`export_behavior_logs.py`)는 `BEHAVIOR_EXPORT_CRON`이 없으면 자동 실행하지 않고, `catchup=True`라 `BEHAVIOR_EXPORT_START`부터 밀린 구간을 채웁니다. 세호 님 요청대로 첫 내보내기는 prune 없이 스케줄러 Pod에서 `export_interval(2026-11-24T01:00Z, 2026-11-25T01:45Z)`만 직접 실행하고(job 4개, served 120·actions 13), DB·GCS 건수와 ID 대조 뒤 11/25 15:1x(KST)에 아래로 적용했습니다(REVISION 10). 백업은 베스천 `~/airflow-values-rev9.yaml`.
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set-json 'env=[{"name":"GCS_BUCKET","value":"final-project-513508-raw-logs"},{"name":"GOOGLE_CLOUD_PROJECT","value":"final-project-513508"},{"name":"BEHAVIOR_EXPORT_CRON","value":"*/5 * * * *"},{"name":"BEHAVIOR_EXPORT_START","value":"2026-11-25T01:45:00Z"}]' --timeout 10m
   ```
-  확인: 스케줄러·dag-processor에서 `printenv`로 네 값, `airflow dags unpause export_behavior_logs` 뒤 01:45Z부터 5분 구간이 차례로 success(16:16에 07:10Z까지 따라잡음). 각 실행의 prune은 내보냈고 받은 지 24시간 지난 기록만 지웁니다. 되돌리기는 `helm rollback airflow 9 -n airflow` 후 DAG pause.
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
+  확인: 스케줄러·dag-processor에서 `printenv`로 네 값, `airflow dags unpause export_behavior_logs` 뒤 01:45Z부터 5분 구간이 차례로 success(16:16에 07:10Z까지 따라잡음). 각 실행의 prune은 내보냈고 받은 지 24시간 지난 기록만 지웁니다. 되돌리기는 `helm rollback airflow 9 -n airflow` 후 DAG pause(11/25 당시 기준. 이슈 #130 전에는 post-renderer 없이 실행하지 않습니다. 위 「알고 쓰는 위험」 첫 항목 참고).
 - `logging_airflow`의 테이블 권한(`airflow-grants.sql`)은 FastAPI가 `behavior_logging` 스키마를 만든 뒤 관리자 계정으로 적용합니다(프런트 레포 `services/logging-server/sql/airflow-grants.sql`).
 
 ## 접속
@@ -135,17 +148,37 @@ helm -n airflow uninstall airflow
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-b84398c --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
 
 - 12/1 추가(이슈 #91, frontend #72·#73): 세호 님 로깅 병목 2차 개선 코드를 frontend `c539a07`로 올렸습니다. 새 표 `inbox_counts`(로그 건수 장부)를 트리거가 고치므로, Airflow의 오래된 로그 삭제(prune)가 막히지 않게 먼저 `logging_airflow`에 SELECT·UPDATE를 줬습니다(11:21, `sql/behavior_logs/V4__inbox_counts_grant.sql`, PR #68). 새 의존성 `psycopg-pool`은 Airflow 경로(`interval_export` → `postgres.py`)에서 불러오지 않아 이미지에 넣지 않았습니다. 이미지 digest `sha256:20853535…`, 13:14(KST) 적용(REVISION 12), 백업은 베스천 `~/airflow-values-before-c539a07.yaml`. 확인: 스케줄러 이미지 태그, `import logging_service.interval_export` ok, 교체 뒤 내보내기 13:30·13:35 success.
 
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-c539a07 --timeout 10m --wait
   ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
 
 - 12/2 추가(이슈 #97, frontend #81 `5aaeeca`): 세호 님이 로깅 DB를 스키마 v2로 바꾸면서(`inbox_counts` 표·트리거 삭제, `schema_version` 2) 로깅 서버는 자동 배포됐지만 Airflow는 `c539a07` 그대로라, 옛 코드의 버전 검사(1만 허용)에 걸려 13:30(KST)부터 내보내기가 `UNSUPPORTED_POSTGRES_SCHEMA_VERSION`으로 실패했습니다. Airflow 경로(`interval_export` → `exporter`·`gcs`·`postgres`)에 새 의존성이 없어 같은 Dockerfile로 `3.2.2-logging-5aaeeca`를 빌드했습니다(digest `sha256:a3d4fc7c…6bdfb`, 빌드 뒤 이미지 안 코드가 v2인지 확인). 14:06(KST) 적용(REVISION 13), 백업은 베스천 `~/airflow-values-before-5aaeeca.yaml`. 확인: 스케줄러 이미지 태그, 교체 뒤 첫 내보내기 14:11 success, 실패 구간을 `airflow tasks clear export_behavior_logs -s 2026-12-02T04:00:00+00:00 -e <지금> --only-failed -y`로 다시 실행해 13:25~14:15 전부 success. 다시 돈 구간은 로그가 없어 `rows=0 jobs=0`(GCS 파일은 로그가 있는 구간만 생김). **되돌리기 주의**: DB가 v2라 옛 이미지(`c539a07` 이전)로 돌아가면 같은 오류가 납니다. 문제가 생기면 새 이미지를 고쳐 올립니다.
 
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set images.airflow.tag=3.2.2-logging-5aaeeca --timeout 10m --wait
+  ```
+  - ⚠ 기록용 명령입니다. 12/14 이후 지금 같은 교체를 할 때는 이 명령을 그대로 쓰지 말고 「알고 쓰는 위험」 첫 항목의 「지금 쓰는 교체 명령」을 씁니다(digest 갱신·비우기, 서명 키 유지 post-renderer).
+
+- 12/14 추가(이슈 #129, frontend #98 `3fe3ee7`): 세호 님의 로깅 정리 코드로 올렸습니다. 내보내기 DAG가 GCS에 올린 기록의 원본 JSON(`canonical_json`)을 빈 값으로 비워, 로깅 서버의 수집 상한(원본 JSON이 남은 10만 건)에 걸리지 않게 합니다.
+  - 순서: ① DB 권한 V5(`sql/behavior_logs/V5__canonical_json_update_grant.sql`, 09:48:58 KST 재적용, 장주현) → ② 이미지 빌드·푸시(장주현, 같은 Dockerfile, digest `sha256:b1f0dbf20cf431f71f23fbeb51465311bcbf0a6dfec82d82d88ec95972f4b5a0`) → ③ Helm 적용(세호 님, 베스천).
+  - 09:54:16 첫 시도는 새 API 서버가 시작 점검 시간(차트 기본 10초 x 6회) 안에 준비되지 못해 `--atomic`으로 자동 롤백됐습니다. 이 교체 중 서명 키가 바뀌어 09:50~09:55 내보내기가 실패했고, 다시 실행해 성공했습니다.
+  - 10:04:49 기존 서명 키를 유지하는 post-renderer를 붙여 다시 시도, 10:16:30 이미지 교체 완료(REVISION 17). 이어서 API 서버 `startupProbe.failureThreshold`를 6 → 18로 늘려 10:18:40 반영(REVISION 18). 이 두 값이 이 PR의 `values.yaml`입니다.
+  - Helm 이력(`helm history`, UTC → KST): REVISION 15 첫 시도(실패) → 16 10:02:23 「Rollback to 14」(자동 롤백) → 17 10:04:51 시작·10:16:30 완료 → 18 10:16:46 시작·10:18:40 완료(deployed).
+  - 운영 값 대조(12/14 14:41, 장주현, `helm get values airflow -n airflow`): `tag: 3.2.2-logging-3fe3ee7`, `digest: sha256:b1f0dbf2…4b5a0`, apiServer `failureThreshold: 18`이 이 저장소 `values.yaml`과 같습니다(같이 나온 `tag: v4.4.2`는 git-sync 이미지, `failureThreshold` 5·30은 스케줄러 livenessProbe·startupProbe로 저장소 값과 같음).
+  - 확인(세호 님): 원본 JSON이 남은 줄 4,336건(09:51~09:52, 노출 2,100 + 행동 2,236) → 276건. 10:21:08 기준 비운 줄은 10,207건(노출 5,020 + 행동 5,187, 교체 중 새로 들어온 로그 포함). 표본 30건이 DB와 GCS에 같은 이벤트 ID로 있고 GCS 파일 SHA-256이 DB 기록과 일치.
+  - 되돌리기: 이미지를 `3.2.2-logging-5aaeeca`로 되돌린 뒤(「알고 쓰는 위험」 첫 항목의 지금 쓰는 교체 명령에서 태그를 `3.2.2-logging-5aaeeca`로 바꾸고 digest는 `--set-string images.airflow.digest=`로 비웁니다. `helm rollback`은 예전 리비전에 저장된 서명 키를 다시 쓰므로 지금 키와 달라질 수 있어 이슈 #130 전에는 쓰지 않습니다) DB 권한 V5를 REVOKE합니다(순서는 `sql/behavior_logs/README.md`). 이미 비운 원본 JSON은 되돌아오지 않고 GCS에 있습니다.
+
+  ```bash
+  # 베스천 /tmp/asac-airflow-3fe3ee7.KcVZJs 에서 실행(세호 님 기록)
+  # 10:04:49~10:16:30 이미지 교체 (REVISION 17)
+  ./linux-amd64/helm upgrade airflow ./airflow-1.22.0.tgz -n airflow --reuse-values --set-string images.airflow.tag=3.2.2-logging-3fe3ee7 --set-string images.airflow.digest=sha256:b1f0dbf20cf431f71f23fbeb51465311bcbf0a6dfec82d82d88ec95972f4b5a0 --post-renderer ./keep-airflow-signing-keys --atomic --wait --timeout 15m
+  # 10:16:44~10:18:40 시작 점검 설정 반영 (REVISION 18)
+  ./linux-amd64/helm upgrade airflow ./airflow-1.22.0.tgz -n airflow --reuse-values --set apiServer.startupProbe.failureThreshold=18 --post-renderer ./keep-airflow-signing-keys --no-hooks --atomic --wait --timeout 8m
   ```
 
 ## 2026-12-09 변경: Airflow 상주 부품 자원 예약과 스케줄러 HTTP 점검 (이슈 #115)
@@ -168,11 +201,11 @@ helm -n airflow uninstall airflow
      - 붙여 넣기: 베스천에서 `cat > ~/values-115.yaml <<'EOF_VALUES'`를 입력하고, 파일 내용을 붙여 넣은 뒤 `EOF_VALUES`로 닫습니다. `wc -l`로 줄 수가 저장소 파일과 같은지 확인합니다.
      - 복사: 저장소가 있는 PC에서 `gcloud compute scp helm/airflow/values.yaml news-rec-bastion:~/values-115.yaml --zone asia-northeast3-a --tunnel-through-iap`를 실행합니다.
      - 옮긴 뒤 리허설: `helm template airflow apache-airflow/airflow --version 1.22.0 -n airflow -f ~/values-115.yaml | grep -n -A6 "livenessProbe:\|requests:"`로 4개 부품의 `requests`와 스케줄러 probe의 `curl ... 8974/health`가 보이는지 확인합니다(클러스터는 바뀌지 않음).
-  4. `helm upgrade airflow apache-airflow/airflow --version 1.22.0 -n airflow -f ~/values-115.yaml --timeout 10m`(3-1에서 옮긴 저장소 값 파일 기준).
+  4. `helm upgrade airflow apache-airflow/airflow --version 1.22.0 -n airflow -f ~/values-115.yaml --timeout 10m`(3-1에서 옮긴 저장소 값 파일 기준. 이슈 #130 전에는 post-renderer 없이 실행하지 않습니다. 위 「알고 쓰는 위험」 첫 항목 참고).
   5. 확인: `kubectl get pods -n airflow -o wide`에서 네 부품 Running·Ready이고 두 노드에 나뉘었는지, `kubectl describe pod airflow-scheduler-0 -n airflow`에 probe 실패 이벤트가 없고 QoS가 `Burstable`인지.
   5-1. 메모리 확인: `kubectl describe pod airflow-scheduler-0 -n airflow`의 `Last State: Terminated` / `Reason: OOMKilled`가 없어야 합니다. 정각 배치 시간대에 `kubectl top pods -n airflow --containers`로 scheduler 최댓값을 다시 재서 requests·limit이 맞는지 봅니다(12/9 1394Mi는 14:03 측정값으로 최댓값 확인 전).
   6. 백업한 목록의 DAG만 다시 활성화하고, 다음 정시 구간에서 재시작 수가 늘지 않는지(`RESTARTS`), 매시 DAG가 성공하는지, 작업 파드가 worker 노드에 뜨는지 확인합니다.
-- 되돌리기: `helm rollback airflow <1번에서 기록한 REVISION> -n airflow` 후 DAG 상태 확인. 값 파일만 바뀌어 DB·이미지 변경은 없습니다.
+- 되돌리기: `helm rollback airflow <1번에서 기록한 REVISION> -n airflow` 후 DAG 상태 확인. 12/14 이후에는 `helm rollback`을 쓰지 않습니다(이슈 #130 전에는 post-renderer 없이 실행하지 않습니다. 위 「알고 쓰는 위험」 첫 항목 참고). 값 파일만 바뀌어 DB·이미지 변경은 없습니다.
 - 비용: 고정 노드는 그대로입니다. worker 노드가 매시 작업 동안 켜집니다(작업 시간 + 유휴 약 10분 뒤 축소). 하루 약 12시간 켜진다고 보면 e2-standard-2 1대 반나절분, 하루 약 1달러 안팎입니다 [추정, 적용 후 결제 화면으로 확인]. 12/12부터 worker 노드는 `e2-highmem-2`(이슈 #127)라 약 1.35배입니다 [추정].
 - 받아들인 설계 대가: LocalExecutor라 스케줄러가 재시작하면 실행 중 작업이 끊기는 구조는 그대로입니다. 이번 변경은 재시작 원인(자원 부족)을 없애는 것이고, 실행기 교체(KubernetesExecutor)는 구조 변경이라 이번 범위에 넣지 않았습니다.
 - 적용 결과: (적용 후 기록)
