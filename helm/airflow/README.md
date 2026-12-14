@@ -22,7 +22,7 @@
 프로젝트 ID `final-project-513508`이 `values.yaml`에 직접 들어 있습니다: 이미지 주소 3곳(`images.airflow`, `images.gitSync`, `postgresql.image`), 서비스 계정 주석 3곳(`scheduler`, `triggerer`, `apiServer`), 로그 버킷 주소(`config.logging.remote_base_log_folder`), env의 `GCS_BUCKET`·`GOOGLE_CLOUD_PROJECT`. 이 문서의 명령에 있는 프로젝트 ID와 `airflow-task` 주석도 함께 바꿉니다.
 
 ## 알고 쓰는 위험 (후속 이슈에서 줄임)
-- **[이슈 #130 전까지] Airflow `helm upgrade`는 서명 키 유지 스크립트(post-renderer)와 함께만 실행합니다.** 차트 1.22.0은 JWT·API 서명 키를 고정 Secret으로 주지 않으면 렌더링할 때마다 새 키를 만듭니다(`randAlphaNum`). 그냥 `helm upgrade`를 하면 키가 바뀌어, 교체되는 동안 부품끼리 서명이 맞지 않아 작업이 실패합니다(12/14 09:50~09:55 내보내기 실패). 12/14에는 세호 님이 베스천에서 기존 키를 다시 쓰게 하는 `keep-airflow-signing-keys`를 `--post-renderer`로 붙여 적용했습니다. 이 스크립트는 아직 저장소에 없습니다(받으면 함께 기록). 고정 Secret(`jwtSecretName`, `apiSecretKeySecretName`)으로 옮기는 일은 이슈 #130(발표 후)입니다.
+- **[이슈 #130 전까지] Airflow `helm upgrade`는 서명 키 유지 스크립트(post-renderer)와 함께만 실행합니다.** 차트 1.22.0은 JWT·API 서명 키를 고정 Secret으로 주지 않으면 렌더링할 때마다 새 키를 만듭니다(`randAlphaNum`). 그냥 `helm upgrade`를 하면 키가 바뀌어, 교체되는 동안 부품끼리 서명이 맞지 않아 작업이 실패합니다(12/14 09:50~09:55 내보내기 실패). 12/14에는 세호 님이 베스천에서 기존 키를 다시 쓰게 하는 `keep-airflow-signing-keys`를 `--post-renderer`로 붙여 적용했습니다. 스크립트(1,342바이트)는 12/14 14:43(KST) 베스천 `~/airflow-post-renderer/keep-airflow-signing-keys`(주현 계정 홈)로 복사했습니다. 원본은 세호 님 계정의 임시 폴더 `/tmp/asac-airflow-3fe3ee7.KcVZJs/`에 있어 재부팅하면 사라질 수 있습니다. 32자 이상 무작위 문자열 검사(`grep -nE '[A-Za-z0-9+/=]{32,}'`)에서 걸린 줄이 없어 서명 키 값이 직접 들어 있지 않은 것으로 봅니다. 저장소에는 아직 넣지 않았습니다. 고정 Secret(`jwtSecretName`, `apiSecretKeySecretName`)으로 옮기는 일은 이슈 #130(발표 후)입니다.
   - 지금 쓰는 교체 명령(베스천, post-renderer가 있는 폴더에서. `<새 태그>`·`<새 digest>`는 빌드·push 출력 값으로 바꿉니다):
     ```bash
     ./linux-amd64/helm upgrade airflow ./airflow-1.22.0.tgz -n airflow --reuse-values --set-string images.airflow.tag=<새 태그> --set-string images.airflow.digest=<새 digest> --post-renderer ./keep-airflow-signing-keys --atomic --wait --timeout 15m
@@ -166,6 +166,8 @@ helm -n airflow uninstall airflow
   - 순서: ① DB 권한 V5(`sql/behavior_logs/V5__canonical_json_update_grant.sql`, 09:48:58 KST 재적용, 장주현) → ② 이미지 빌드·푸시(장주현, 같은 Dockerfile, digest `sha256:b1f0dbf20cf431f71f23fbeb51465311bcbf0a6dfec82d82d88ec95972f4b5a0`) → ③ Helm 적용(세호 님, 베스천).
   - 09:54:16 첫 시도는 새 API 서버가 시작 점검 시간(차트 기본 10초 x 6회) 안에 준비되지 못해 `--atomic`으로 자동 롤백됐습니다. 이 교체 중 서명 키가 바뀌어 09:50~09:55 내보내기가 실패했고, 다시 실행해 성공했습니다.
   - 10:04:49 기존 서명 키를 유지하는 post-renderer를 붙여 다시 시도, 10:16:30 이미지 교체 완료(REVISION 17). 이어서 API 서버 `startupProbe.failureThreshold`를 6 → 18로 늘려 10:18:40 반영(REVISION 18). 이 두 값이 이 PR의 `values.yaml`입니다.
+  - Helm 이력(`helm history`, UTC → KST): REVISION 15 첫 시도(실패) → 16 10:02:23 「Rollback to 14」(자동 롤백) → 17 10:04:51 시작·10:16:30 완료 → 18 10:16:46 시작·10:18:40 완료(deployed).
+  - 운영 값 대조(12/14 14:41, 장주현, `helm get values airflow -n airflow`): `tag: 3.2.2-logging-3fe3ee7`, `digest: sha256:b1f0dbf2…4b5a0`, apiServer `failureThreshold: 18`이 이 저장소 `values.yaml`과 같습니다(같이 나온 `tag: v4.4.2`는 git-sync 이미지, `failureThreshold` 5·30은 스케줄러 livenessProbe·startupProbe로 저장소 값과 같음).
   - 확인(세호 님): 원본 JSON이 남은 줄 4,336건(09:51~09:52, 노출 2,100 + 행동 2,236) → 276건. 10:21:08 기준 비운 줄은 10,207건(노출 5,020 + 행동 5,187, 교체 중 새로 들어온 로그 포함). 표본 30건이 DB와 GCS에 같은 이벤트 ID로 있고 GCS 파일 SHA-256이 DB 기록과 일치.
   - 되돌리기: 이미지를 `3.2.2-logging-5aaeeca`로 되돌린 뒤(위 첫 명령에서 태그를 `3.2.2-logging-5aaeeca`로, digest를 빈 값으로 바꾸고 post-renderer는 그대로 붙입니다. `helm rollback`은 예전 리비전에 저장된 서명 키를 다시 쓰므로 지금 키와 달라질 수 있어 이슈 #130 전에는 쓰지 않습니다) DB 권한 V5를 REVOKE합니다(순서는 `sql/behavior_logs/README.md`). 이미 비운 원본 JSON은 되돌아오지 않고 GCS에 있습니다.
 
