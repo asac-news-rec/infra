@@ -56,6 +56,7 @@
    ```bash
    helm upgrade --install airflow apache-airflow/airflow --version 1.22.0 --namespace airflow -f helm/airflow/values.yaml --timeout 10m
    ```
+   - 이미 설치된 클러스터에 다시 실행할 때 주의: 이슈 #130 전에는 post-renderer 없이 실행하지 않습니다(위 「알고 쓰는 위험」 첫 항목 참고).
 8. 확인합니다. 파드 5개(api-server, dag-processor, postgresql, scheduler, triggerer)가 모두 `Running`이어야 합니다.
    ```bash
    kubectl -n airflow get pods
@@ -112,7 +113,7 @@
   ```bash
   helm upgrade airflow apache-airflow/airflow -n airflow --version 1.22.0 --reuse-values --set-json 'env=[{"name":"GCS_BUCKET","value":"final-project-513508-raw-logs"},{"name":"GOOGLE_CLOUD_PROJECT","value":"final-project-513508"},{"name":"BEHAVIOR_EXPORT_CRON","value":"*/5 * * * *"},{"name":"BEHAVIOR_EXPORT_START","value":"2026-11-25T01:45:00Z"}]' --timeout 10m
   ```
-  확인: 스케줄러·dag-processor에서 `printenv`로 네 값, `airflow dags unpause export_behavior_logs` 뒤 01:45Z부터 5분 구간이 차례로 success(16:16에 07:10Z까지 따라잡음). 각 실행의 prune은 내보냈고 받은 지 24시간 지난 기록만 지웁니다. 되돌리기는 `helm rollback airflow 9 -n airflow` 후 DAG pause.
+  확인: 스케줄러·dag-processor에서 `printenv`로 네 값, `airflow dags unpause export_behavior_logs` 뒤 01:45Z부터 5분 구간이 차례로 success(16:16에 07:10Z까지 따라잡음). 각 실행의 prune은 내보냈고 받은 지 24시간 지난 기록만 지웁니다. 되돌리기는 `helm rollback airflow 9 -n airflow` 후 DAG pause(11/25 당시 기준. 이슈 #130 전에는 post-renderer 없이 실행하지 않습니다. 위 「알고 쓰는 위험」 첫 항목 참고).
 - `logging_airflow`의 테이블 권한(`airflow-grants.sql`)은 FastAPI가 `behavior_logging` 스키마를 만든 뒤 관리자 계정으로 적용합니다(프런트 레포 `services/logging-server/sql/airflow-grants.sql`).
 
 ## 접속
@@ -184,11 +185,11 @@ helm -n airflow uninstall airflow
      - 붙여 넣기: 베스천에서 `cat > ~/values-115.yaml <<'EOF_VALUES'`를 입력하고, 파일 내용을 붙여 넣은 뒤 `EOF_VALUES`로 닫습니다. `wc -l`로 줄 수가 저장소 파일과 같은지 확인합니다.
      - 복사: 저장소가 있는 PC에서 `gcloud compute scp helm/airflow/values.yaml news-rec-bastion:~/values-115.yaml --zone asia-northeast3-a --tunnel-through-iap`를 실행합니다.
      - 옮긴 뒤 리허설: `helm template airflow apache-airflow/airflow --version 1.22.0 -n airflow -f ~/values-115.yaml | grep -n -A6 "livenessProbe:\|requests:"`로 4개 부품의 `requests`와 스케줄러 probe의 `curl ... 8974/health`가 보이는지 확인합니다(클러스터는 바뀌지 않음).
-  4. `helm upgrade airflow apache-airflow/airflow --version 1.22.0 -n airflow -f ~/values-115.yaml --timeout 10m`(3-1에서 옮긴 저장소 값 파일 기준).
+  4. `helm upgrade airflow apache-airflow/airflow --version 1.22.0 -n airflow -f ~/values-115.yaml --timeout 10m`(3-1에서 옮긴 저장소 값 파일 기준. 이슈 #130 전에는 post-renderer 없이 실행하지 않습니다. 위 「알고 쓰는 위험」 첫 항목 참고).
   5. 확인: `kubectl get pods -n airflow -o wide`에서 네 부품 Running·Ready이고 두 노드에 나뉘었는지, `kubectl describe pod airflow-scheduler-0 -n airflow`에 probe 실패 이벤트가 없고 QoS가 `Burstable`인지.
   5-1. 메모리 확인: `kubectl describe pod airflow-scheduler-0 -n airflow`의 `Last State: Terminated` / `Reason: OOMKilled`가 없어야 합니다. 정각 배치 시간대에 `kubectl top pods -n airflow --containers`로 scheduler 최댓값을 다시 재서 requests·limit이 맞는지 봅니다(12/9 1394Mi는 14:03 측정값으로 최댓값 확인 전).
   6. 백업한 목록의 DAG만 다시 활성화하고, 다음 정시 구간에서 재시작 수가 늘지 않는지(`RESTARTS`), 매시 DAG가 성공하는지, 작업 파드가 worker 노드에 뜨는지 확인합니다.
-- 되돌리기: `helm rollback airflow <1번에서 기록한 REVISION> -n airflow` 후 DAG 상태 확인. 값 파일만 바뀌어 DB·이미지 변경은 없습니다.
+- 되돌리기: `helm rollback airflow <1번에서 기록한 REVISION> -n airflow` 후 DAG 상태 확인. 12/14 이후에는 `helm rollback`을 쓰지 않습니다(이슈 #130 전에는 post-renderer 없이 실행하지 않습니다. 위 「알고 쓰는 위험」 첫 항목 참고). 값 파일만 바뀌어 DB·이미지 변경은 없습니다.
 - 비용: 고정 노드는 그대로입니다. worker 노드가 매시 작업 동안 켜집니다(작업 시간 + 유휴 약 10분 뒤 축소). 하루 약 12시간 켜진다고 보면 e2-standard-2 1대 반나절분, 하루 약 1달러 안팎입니다 [추정, 적용 후 결제 화면으로 확인]. 12/12부터 worker 노드는 `e2-highmem-2`(이슈 #127)라 약 1.35배입니다 [추정].
 - 받아들인 설계 대가: LocalExecutor라 스케줄러가 재시작하면 실행 중 작업이 끊기는 구조는 그대로입니다. 이번 변경은 재시작 원인(자원 부족)을 없애는 것이고, 실행기 교체(KubernetesExecutor)는 구조 변경이라 이번 범위에 넣지 않았습니다.
 - 적용 결과: (적용 후 기록)
