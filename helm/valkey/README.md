@@ -2,6 +2,8 @@
 
 GKE 클러스터 안에서 쓰는 캐시용 Valkey를 공식 Helm 차트로 설치한다. 설정은 `values.yaml`에 있다.
 
+클러스터 모드로 바꾸는 작업(이슈 #104)은 `helm/valkey-cluster/README.md`에 있다. 전환이 끝나면 이 단독 구성은 지운다.
+
 ## 구성
 
 | 항목 | 값 |

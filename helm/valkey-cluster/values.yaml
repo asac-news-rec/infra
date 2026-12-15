@@ -1,0 +1,77 @@
+# Valkey 클러스터 모드 설치 값 (이슈 #104). 차트: bitnami/valkey-cluster 3.0.25.
+# 기존 단독 Valkey(helm/valkey, 네임스페이스 valkey)는 전환이 끝날 때까지 그대로 두고,
+# 이 릴리스는 새 네임스페이스 valkey-cluster에 따로 설치한다. 설치·전환 순서는 README.md.
+
+# 차트 기본 이미지(docker.io/bitnami/valkey-cluster)는 Docker Hub에서 태그가 지워져 받을 수 없다(12/7 확인, 404).
+# 같은 이미지의 보관본 bitnamilegacy를 우리 Docker Hub 복사본(dockerhub-mirror)으로 받는다(helm/airflow의 postgresql과 같은 방식).
+# 차트는 원래 저장소가 아닌 이미지를 쓰면 설치를 막으므로 이 검사를 끈다.
+global:
+  security:
+    allowInsecureImages: true
+
+image:
+  registry: asia-northeast3-docker.pkg.dev
+  repository: final-project-513508/dockerhub-mirror/bitnamilegacy/valkey-cluster
+  tag: 8.1.3-debian-12-r3
+
+# 데이터를 3조각(primary 3개)으로 나누고, 조각마다 복사본(replica) 1개 → Pod 6개.
+# primary가 3개 이상이어야 1개가 죽었을 때 남은 2개(과반)가 replica 승격을 정할 수 있다.
+cluster:
+  nodes: 6
+  replicas: 1
+
+# 비밀번호는 차트가 만들지 않고, README의 명령으로 만든 Secret을 쓴다(값은 저장소에 두지 않는다).
+usePassword: true
+existingSecret: valkey-cluster-auth
+existingSecretPasswordKey: valkey-password
+
+# 디스크(AOF)를 켠다. 고정 노드가 2대라 노드 1대가 교체되면 primary와 그 replica가 같이 내려갈 수 있다.
+# 디스크가 있으면 Pod가 다시 떠도 데이터를 읽어 온다(12/6 노드 교체로 키 28,216개 → 517개가 된 사고 대응).
+# 실측 사용량 21.35MB(12/7, 단독 기준)를 3조각으로 나누면 조각당 약 7MB라 1Gi로 충분하다.
+persistence:
+  enabled: true
+  storageClass: standard-rwo
+  size: 1Gi
+
+valkey:
+  useAOFPersistence: "yes"
+  # 조각당 메모리 상한. 넘으면 TTL이 있는 키부터 지운다(PR #14에서 정한 정책).
+  configmap: |-
+    maxmemory 100mb
+    maxmemory-policy volatile-ttl
+  # 6개 합계 requests CPU 300m·메모리 768Mi. 고정 노드 예약률(12/7): 노드1 CPU 46%, 노드2 CPU 85%.
+  # 한도(limits) 메모리 256Mi는 maxmemory 100mb에 AOF 다시 쓰기 여유를 더한 값이다.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+  # 노드가 여러 대면 Pod를 흩어 놓되, 2대뿐이라 같은 노드에 여러 개가 놓이는 것은 허용한다(soft).
+  podAntiAffinityPreset: soft
+
+# 노드 비우기(drain) 때 한 번에 여러 Pod가 빠지지 않게 한다(차트 기본값 유지).
+pdb:
+  create: true
+
+# 접속 허용: Feast materialize(airflow 네임스페이스의 작업 Pod)와 추론 서버(inference 네임스페이스)만.
+# 차트 기본값은 allowExternal true(모든 Pod 허용)다.
+networkPolicy:
+  enabled: true
+  allowExternal: false
+  extraIngress:
+    - ports:
+        - port: 6379
+      from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - airflow
+                  - inference
+
+# 지표 수집기(redis-exporter)는 Prometheus 설치 이슈에서 켠다.
+# 지금 켜면 Pod마다 수집기가 하나씩 붙어(6개) 수집할 곳도 없이 노드 자원만 쓴다.
+metrics:
+  enabled: false
