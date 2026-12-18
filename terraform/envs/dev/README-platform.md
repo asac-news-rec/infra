@@ -1,5 +1,7 @@
 # 플랫폼: 네트워크, GKE, 배스천, Cloud SQL
 
+> **12/18 상태:** 이 문서의 리소스는 12/18 GCP 프로젝트 삭제로 모두 사라졌습니다. 다시 만드는 순서는 `docs/restore-runbook.md`를 봅니다.
+
 `apis-platform.tf`, `network.tf`, `gke.tf`, `gke-nodepools.tf`, `bastion.tf`, `bastion-rbac.tf`, `cloudsql.tf`와 `*-platform.tf`가 만드는 것입니다. 기본 리소스(버킷, 이미지 창고 등)는 `README.md`(PR #8)를 보세요.
 
 ## 만들어지는 것 (`plan`에서 확인)
@@ -107,6 +109,7 @@ gcloud 592.0.0에는 `--prompt-for-password` 옵션이 없고 `--password`만 �
 PW="$(openssl rand -base64 24 | tr -d '/+=\n')"; printf '%s' "$PW" | gcloud secrets versions add news-db-backend-dev-password --data-file=-; unset PW
 ```
 - 만료 뒤 정리: V13 머리말의 "만료 정리" SQL(첫 줄 `GRANT news_backend_dev TO postgres;` 필수, Cloud SQL의 postgres는 슈퍼유저가 아님)로 로그인 계정만 지우고(표는 남음), `backend_dev_users = []`로 apply해서 만료된 바인딩을 지웁니다.
+- **12/18 정리 완료**: 만료 정리 SQL로 `news_backend_dev`를 지웠고(표 5개의 주인은 `news_candidate_owner`로 남음), `backend_dev_users = []`로 apply해 비밀번호 Secret 읽기 권한 1개를 지웠습니다. `bastion_users`는 원래 있던 팀원이라 그대로 두었습니다.
 - 배스천 권한은 만료가 없고 범위가 넓습니다(클러스터 접근 포함). 이번 계정을 위해 `bastion_users`에 **새로 추가한** 사람이면 만료 정리 때 `bastion_users`에서도 빼고 apply합니다.
 
 ## 비용과 끄는 법 (공식 가격 계산기로 확인 필요)
