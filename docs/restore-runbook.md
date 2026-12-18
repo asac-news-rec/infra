@@ -29,9 +29,11 @@ flowchart TD
   P2 -- "state를 둘 곳이 있어야" --> P3["3. envs/dev apply<br/>네트워크·GKE·SQL·버킷·IAM"]
   P3 -- "Secret 껍데기가 생겨야" --> P4["4. Secret 값 넣기"]
   P4 -- "비밀번호가 있어야 계정 생성" --> P5["5. DB 계정 만들기"]
-  P5 -- "주인 계정이 있어야 복원" --> P6["6. pg_restore + SQL 확인"]
+  P3 --> PX["5-1. DB 접속 길<br/>노드 2대 → namespace airflow → cloud-sql-proxy"]
+  P5 --> P6["6. pg_restore + SQL 확인"]
+  PX -- "5433 터널이 있어야 접속" --> P6
   P3 --> P7["7. 이미지 빌드·push"]
-  P6 --> P8["8. 클러스터 설치<br/>cloud-sql-proxy → Helm → k8s"]
+  P6 --> P8["8. 클러스터 설치<br/>Helm → k8s"]
   P7 -- "이미지가 있어야 Pod가 뜸" --> P8
   P8 --> P9["9. GCS·BigQuery·MLflow 복원"]
   P9 --> P10["10. 팀원 서비스 재배포<br/>news-feed·수집기"]
@@ -42,7 +44,8 @@ flowchart TD
 | --- | --- |
 | 2 → 3 | envs/dev는 state를 bootstrap이 만든 GCS 버킷에 둡니다. 버킷이 없으면 `terraform init`이 실패합니다. |
 | 3 → 4 | Terraform은 Secret의 껍데기만 만들고 값은 넣지 않습니다. 껍데기가 있어야 값을 넣을 수 있습니다. |
-| 5 → 6 | 덤프 속 표의 주인·권한 계정이 먼저 있어야 복원 후 권한을 맞출 수 있습니다. |
+| 5 → 6 | 복원할 때 접속하는 로그인 계정(`postgres`, `logging_api`)이 먼저 있어야 합니다. |
+| 5-1 → 6 | 내 PC에서 DB로 가는 길은 클러스터 안 `cloud-sql-proxy`를 거칩니다. 고정 노드는 기본 0대(`gke_fixed_node_count`)라서 먼저 늘려야 하고, 프록시 매니페스트는 `airflow` 네임스페이스가 있어야 적용됩니다(PR #133 리뷰). |
 | 7 → 8 | 12/18 프로젝트 삭제로 이미지 저장소도 사라졌습니다. 이미지가 없으면 Pod가 `ImagePullBackOff`로 멈춥니다. |
 | 6 → 10 | news-feed는 시작할 때 DB 연결 풀을 먼저 엽니다. DB가 없으면 시작하지 못합니다(10단계). |
 
@@ -91,17 +94,27 @@ cp ~/infra/terraform/envs/dev/terraform.tfvars.example ~/infra/terraform/envs/de
 ```bash
 cd ~/infra/terraform/bootstrap
 ```
+변수 파일을 **먼저** 만들고 `project_id`를 `<새-ID>`로 고칩니다(커밋하지 않음).
+```bash
+cp terraform.tfvars.example terraform.tfvars
+```
 ```bash
 terraform init
 ```
 ```bash
 terraform apply
 ```
-→ `terraform.tfvars`에 `project_id = "<새-ID>"`를 넣습니다. state는 이 폴더의 로컬 파일이고, 커밋하지 않습니다.
+→ state는 이 폴더의 로컬 파일이고, 커밋하지 않습니다.
 
 ## 3. envs/dev
 ```bash
 cd ~/infra/terraform/envs/dev
+```
+1단계에서 만든 `terraform.tfvars`가 이 폴더에 있어야 합니다.
+
+썸네일 버킷을 **apply 전에** 만듭니다. 이 버킷은 Terraform 밖(11/10 gcloud로 생성, `news-generator.tf` 주석)인데, `news-generator.tf`가 이 버킷에 IAM(`airflow_thumbnails`)을 붙이므로 버킷이 없으면 apply가 404로 일부 실패합니다(PR #133 리뷰).
+```bash
+gcloud storage buckets create gs://<새-ID>-news-thumbnails --location=asia-northeast3 --uniform-bucket-level-access --project <새-ID>
 ```
 ```bash
 terraform init -backend-config="bucket=<새-ID>-tfstate"
@@ -111,10 +124,6 @@ terraform plan
 ```
 ```bash
 terraform apply
-```
-썸네일 버킷은 Terraform 밖(11/10 gcloud로 생성, `news-generator.tf` 주석)이라 따로 만듭니다.
-```bash
-gcloud storage buckets create gs://<새-ID>-news-thumbnails --location=asia-northeast3 --uniform-bucket-level-access --project <새-ID>
 ```
 - 공개 읽기 설정이 있었는지는 **[확인 필요]**입니다(백업에 버킷 설정이 없습니다). 화면에서 썸네일이 안 보이면 frontend 저장소의 이미지 주소 방식을 확인합니다.
 
@@ -134,17 +143,37 @@ grep -rhn 'secret_id *= *"' ~/infra/terraform/envs/dev/*.tf
 - 로그인 계정은 `gcloud sql users create <계정> --instance=news-rec-pg --password=…`로 만듭니다(`README-platform.md` 「DB 사용자 만들기」).
 - 로그인 불가 그룹(`news_candidate_owner`, `news_readonly` 등)은 `sql/` 아래 V 파일이 만듭니다(6단계).
 
+## 5-1. DB 접속 길 만들기
+내 PC → 배스천 → 클러스터 안 `cloud-sql-proxy` → Cloud SQL 순서로 갑니다. 그래서 프록시를 DB 복원 **전에** 띄웁니다(나머지 클러스터 설치는 8단계).
+1. 고정 노드 2대로 늘리기(내 PC). 코드 기본값이 0대입니다.
+```bash
+gcloud container clusters resize news-rec-gke --node-pool fixed --num-nodes 2 --zone asia-northeast3-a --project <새-ID> --quiet
+```
+2. 배스천 셸에서 네임스페이스를 만들고 프록시를 적용합니다. `cloud-sql-proxy.yaml`은 `namespace: airflow`를 쓰지만 Namespace 객체는 들어 있지 않습니다.
+```bash
+kubectl create namespace airflow
+```
+```bash
+kubectl apply -f k8s/cloud-sql-proxy/cloud-sql-proxy.yaml
+```
+```bash
+kubectl -n airflow rollout status deploy/cloud-sql-proxy
+```
+3. 터널: `README-platform.md` 「백엔드 개발용 기한부 DB 계정」의 접속 1~2단계(배스천 SSH 터널 → `kubectl -n airflow port-forward svc/cloud-sql-proxy 5433:5432`)로 내 PC 5433을 엽니다.
+
 ## 6. 데이터 복원
-접속 길은 `README-platform.md` 「백엔드 개발용 기한부 DB 계정」의 접속 1~2단계(배스천 터널 + `cloud-sql-proxy`, 내 PC 5433)를 씁니다.
 - **pg_restore는 18 이상**이어야 합니다(`pg_restore --version`). 12/18 덤프를 pg_dump 18.7로 만들었기 때문에, 더 낮은 버전은 파일 머리말을 못 읽고 `unsupported version` 오류를 냅니다. 서버는 PostgreSQL 16이어도 됩니다.
 ```bash
-PGPASSWORD="$(gcloud secrets versions access latest --secret=news-db-admin-password --project <새-ID>)" pg_restore --no-owner --role=postgres -d "host=127.0.0.1 port=5433 dbname=newsdb user=postgres" ~/newsrec-backup-1218/db/newsdb.dump
+PGPASSWORD="$(gcloud secrets versions access latest --secret=news-db-admin-password --project <새-ID>)" pg_restore --no-owner --no-privileges --role=postgres -d "host=127.0.0.1 port=5433 dbname=newsdb user=postgres" ~/newsrec-backup-1218/db/newsdb.dump
 ```
 ```bash
-PGPASSWORD="$(gcloud secrets versions access latest --secret=logging-api-db-password --project <새-ID>)" pg_restore --no-owner --role=logging_api -d "host=127.0.0.1 port=5433 dbname=behavior_logs user=logging_api" ~/newsrec-backup-1218/db/behavior_logs.dump
+PGPASSWORD="$(gcloud secrets versions access latest --secret=logging-api-db-password --project <새-ID>)" pg_restore --no-owner --no-privileges --role=logging_api -d "host=127.0.0.1 port=5433 dbname=behavior_logs user=logging_api" ~/newsrec-backup-1218/db/behavior_logs.dump
 ```
 - behavior_logs는 `logging_api` 계정으로 복원합니다. 이 DB의 표 주인이 `logging_api`입니다(`sql/behavior_logs/README.md`).
-- `--no-owner`: 덤프 속 표 주인 설정을 무시하고, 접속한 계정이 주인이 됩니다. 그 뒤 권한·주인은 `sql/newsdb`, `sql/behavior_logs`의 V 파일 중 GRANT·OWNER 부분을 다시 실행해 맞춥니다.
+- `--no-owner`: 덤프 속 표 주인 설정을 무시하고, 접속한 계정이 주인이 됩니다(newsdb는 모두 `postgres` 소유가 됨).
+- `--no-privileges`: 덤프 속 GRANT 문을 건너뜁니다. 그룹(`news_readonly`, `news_candidate_owner` 등)은 복원 **뒤에** V 파일이 만들기 때문에, 이 옵션이 없으면 `role "…" does not exist` 오류가 여러 건 나고 pg_restore가 0이 아닌 코드로 끝납니다. 데이터는 들어가지만 실패처럼 보여 헷갈립니다(PR #133 리뷰).
+- 복원 뒤 권한·주인은 `sql/newsdb`, `sql/behavior_logs`의 V 파일 중 그룹 생성·GRANT·OWNER 부분을 다시 실행해 맞춥니다.
+  - 예: V11 후보선정 표 5개는 복원 직후 주인이 `postgres`입니다. 이대로면 `news_candidate_owner`로 동작하는 계정이 그 표의 구조를 바꾸거나 인덱스를 만들 수 없습니다(주인만 가능). Cloud SQL의 `postgres`는 슈퍼유저가 아니라서, 주인을 넘기려면 먼저 `GRANT news_candidate_owner TO postgres;` 뒤 `ALTER TABLE … OWNER TO news_candidate_owner;`를 합니다.
   - 어떤 V 파일을 다시 돌릴지는 복원 시험에서 정합니다 **[확인 필요]**.
   - V13은 `news_backend_dev`를 만들므로 돌리지 않고, 그룹 부분만 씁니다.
 - 확인: `sql/newsdb/checks/candidate_verify.sql`.
@@ -156,7 +185,7 @@ PGPASSWORD="$(gcloud secrets versions access latest --secret=logging-api-db-pass
 - Docker Hub 복사본(dockerhub-mirror)은 Airflow·Valkey 차트 이미지용입니다 **[확인 필요: 복사 절차는 README-platform.md 설계 결정 절]**.
 
 ## 8. 클러스터 설치 (배스천)
-1. `kubectl apply -f k8s/cloud-sql-proxy/cloud-sql-proxy.yaml`
+1. `cloud-sql-proxy`와 `airflow` 네임스페이스는 5-1단계에서 이미 만들었습니다(아래 Airflow 설치의 `kubectl create namespace airflow`는 `AlreadyExists`가 나와도 됩니다).
 2. Airflow: `helm/airflow/README.md` 설치 절차(namespace·git 자격 Secret → `helm upgrade --install … -f helm/airflow/values.yaml`). 값 차이는 백업 `snapshot-1218/helm-values-airflow.yaml`(12/18 rev 18, 차트 airflow-1.22.0, Airflow 3.2.2)과 비교합니다. **이슈 #130 전이면 post-renderer에 주의합니다.**
 3. Airflow Variable 복원: `snapshot-1218/airflow-variables.json`(27개)에서 프로젝트 ID가 든 값(이미지 주소, `gcp_project_id`, `raw_gcs_bucket`, `feast_registry_path`, `*_password_secret` 경로 등)을 `<새-ID>`로 바꾼 뒤 `airflow variables import`를 실행합니다. 비밀번호 값은 들어 있지 않습니다(`*_password_secret`은 Secret Manager **경로**만 담음).
 4. Valkey: `helm/valkey/README.md`. 값은 `snapshot-1218/helm-values-valkey.yaml`(차트 valkey-0.12.1, Valkey 9.1.3)과 비교합니다.
